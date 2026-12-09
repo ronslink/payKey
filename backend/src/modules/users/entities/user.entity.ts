@@ -118,6 +118,9 @@ export class User {
   @Column({ default: false })
   isResident: boolean;
 
+  @Column({ default: false })
+  isTestAccount: boolean;
+
   // New Compliance & Payment Fields
   @Column({ nullable: true })
   businessName: string;

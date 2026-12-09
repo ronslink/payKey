@@ -36,15 +36,23 @@ export const adminAuth = {
 
 // ─── Analytics ─────────────────────────────────────────────────────────────
 export const adminAnalytics = {
-    dashboard: (currency?: string) => api.get('/api/admin/analytics/dashboard', { params: { currency } }).then(r => r.data),
+    dashboard: (currency?: string, includeTestAccounts?: boolean) =>
+        api.get('/api/admin/analytics/dashboard', {
+            params: {
+                currency,
+                ...(includeTestAccounts ? { includeTestAccounts: 'true' } : {}),
+            },
+        }).then(r => r.data),
     infra: () => api.get('/api/admin/analytics/infra').then(r => r.data),
 };
 
 // ─── Users ─────────────────────────────────────────────────────────────────
 export const adminUsers = {
-    list: (params?: { search?: string; page?: number; limit?: number; tier?: string; subscriptionStatus?: string }) =>
+    list: (params?: { search?: string; page?: number; limit?: number; tier?: string; subscriptionStatus?: string; isTestAccount?: boolean }) =>
         api.get('/api/admin/users', { params }).then(r => r.data),
     detail: (id: string) => api.get(`/api/admin/users/${id}`).then(r => r.data),
+    setTestAccount: (id: string, isTestAccount: boolean) =>
+        api.patch(`/api/admin/users/${id}/test-account`, { isTestAccount }).then(r => r.data),
 };
 
 // ─── Workers ───────────────────────────────────────────────────────────────
@@ -75,14 +83,25 @@ export const adminPlans = {
     list: () => api.get('/api/admin/subscription-plans').then(r => r.data),
     update: (id: string, data: any) =>
         api.put(`/api/admin/subscription-plans/${id}`, data).then(r => r.data),
-    subscribers: () =>
-        api.get('/api/admin/subscription-plans/subscribers').then(r => r.data),
-    stats: () =>
-        api.get('/api/admin/subscription-plans/stats').then(r => r.data),
-    dashboard: () =>
-        api.get('/api/admin/subscription-plans/dashboard').then(r => r.data),
-    upgrades: (days?: number) =>
-        api.get('/api/admin/subscription-plans/upgrades', { params: days ? { days } : {} }).then(r => r.data),
+    subscribers: (includeTestAccounts?: boolean) =>
+        api.get('/api/admin/subscription-plans/subscribers', {
+            params: includeTestAccounts ? { includeTestAccounts: 'true' } : {},
+        }).then(r => r.data),
+    stats: (includeTestAccounts?: boolean) =>
+        api.get('/api/admin/subscription-plans/stats', {
+            params: includeTestAccounts ? { includeTestAccounts: 'true' } : {},
+        }).then(r => r.data),
+    dashboard: (includeTestAccounts?: boolean) =>
+        api.get('/api/admin/subscription-plans/dashboard', {
+            params: includeTestAccounts ? { includeTestAccounts: 'true' } : {},
+        }).then(r => r.data),
+    upgrades: (days?: number, includeTestAccounts?: boolean) =>
+        api.get('/api/admin/subscription-plans/upgrades', {
+            params: {
+                ...(days ? { days } : {}),
+                ...(includeTestAccounts ? { includeTestAccounts: 'true' } : {}),
+            },
+        }).then(r => r.data),
 };
 
 // ─── Promotional Items ─────────────────────────────────────────────────────

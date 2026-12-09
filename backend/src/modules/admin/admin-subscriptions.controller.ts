@@ -87,21 +87,52 @@ export class AdminSubscriptionsController {
   }
 
   @Get('stats')
-  async getTierStats() {
-    return this.dataSource.query(`
-            SELECT * FROM subscription_tier_stats
-            ORDER BY total_mrr DESC
-        `);
+  async getTierStats(
+    @Query('includeTestAccounts') includeTestAccounts?: string,
+  ): Promise<unknown[]> {
+    if (includeTestAccounts === 'true') {
+      return this.dataSource.query<unknown[]>(`
+        SELECT
+          s.tier,
+          COUNT(s.id) as subscriber_count,
+          COALESCE(SUM(s.amount), 0) as total_mrr,
+          s.currency,
+          COALESCE(AVG(worker_counts.w_count), 0) as avg_workers
+        FROM subscriptions s
+        LEFT JOIN (
+          SELECT "userId", COUNT(id) as w_count
+          FROM workers
+          WHERE "isActive" = true
+          GROUP BY "userId"
+        ) worker_counts ON worker_counts."userId" = s."userId"
+        WHERE s.status = 'ACTIVE'
+        GROUP BY s.tier, s.currency
+        ORDER BY total_mrr DESC
+      `);
+    }
+
+    return this.dataSource.query<unknown[]>(`
+      SELECT * FROM subscription_tier_stats
+      ORDER BY total_mrr DESC
+    `);
   }
 
   @Get('dashboard')
-  async getSubscriptionDashboard(@Query('currency') currency?: string) {
+  async getSubscriptionDashboard(
+    @Query('currency') currency?: string,
+    @Query('includeTestAccounts') includeTestAccounts?: string,
+  ) {
     const displayCurrency = currency || 'USD';
-    const cacheKey = `admin_subscription_dashboard_${displayCurrency}`;
+    const includeTests = includeTestAccounts === 'true';
+    const cacheKey = `admin_subscription_dashboard_${displayCurrency}_${includeTests ? 'all' : 'live'}`;
     const cached = await this.cacheManager.get(cacheKey);
     if (cached) {
       return { ...cached, displayCurrency };
     }
+
+    const liveEmployerFilter = includeTests
+      ? ''
+      : `AND u."isTestAccount" = false AND u.role IN ('EMPLOYER', 'USER')`;
 
     // Get exchange rate for conversions
     let exchangeRate = 1;
@@ -135,39 +166,77 @@ export class AdminSubscriptionsController {
       churnRate,
       mrrData,
     ] = await Promise.all([
-      this.subscriptionRepo.count(),
-      this.subscriptionRepo.count({ where: { status: 'ACTIVE' as any } }),
-      this.subscriptionRepo
-        .createQueryBuilder('s')
-        .where('s.createdAt >= :thirtyDaysAgo', { thirtyDaysAgo })
-        .getCount(),
-      this.subscriptionRepo
-        .createQueryBuilder('s')
-        .where('s.createdAt >= :sevenDaysAgo', { sevenDaysAgo })
-        .getCount(),
-      this.dataSource.query(`
-                SELECT tier, COUNT(*) as count
-                FROM subscriptions
-                WHERE status = 'ACTIVE'
-                GROUP BY tier
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+                SELECT COUNT(*) as count
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE 1=1 ${liveEmployerFilter}
+            `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+                SELECT COUNT(*) as count
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE s.status = 'ACTIVE' ${liveEmployerFilter}
+            `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+                SELECT COUNT(*) as count
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE s."createdAt" >= $1 ${liveEmployerFilter}
+            `,
+          [thirtyDaysAgo],
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+                SELECT COUNT(*) as count
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE s."createdAt" >= $1 ${liveEmployerFilter}
+            `,
+          [sevenDaysAgo],
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
+      this.dataSource.query<Array<{ tier: string; count: string }>>(`
+                SELECT s.tier, COUNT(*) as count
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE s.status = 'ACTIVE' ${liveEmployerFilter}
+                GROUP BY s.tier
                 ORDER BY count DESC
             `),
-      this.dataSource.query(`
-                SELECT "billingPeriod", COUNT(*) as count
-                FROM subscriptions
-                WHERE status = 'ACTIVE'
-                GROUP BY "billingPeriod"
+      this.dataSource.query<Array<{ billingPeriod: string; count: string }>>(`
+                SELECT s."billingPeriod", COUNT(*) as count
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE s.status = 'ACTIVE' ${liveEmployerFilter}
+                GROUP BY s."billingPeriod"
             `),
-      this.dataSource.query(
+      this.dataSource.query<Array<{ cancelled: string; active: string }>>(
         `
                 SELECT
-                    COUNT(*) FILTER (WHERE status = 'CANCELLED' AND "updatedAt" >= $1) as cancelled,
-                    COUNT(*) FILTER (WHERE status = 'ACTIVE') as active
-                FROM subscriptions
+                    COUNT(*) FILTER (WHERE s.status = 'CANCELLED' AND s."updatedAt" >= $1) as cancelled,
+                    COUNT(*) FILTER (WHERE s.status = 'ACTIVE') as active
+                FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
+                WHERE 1=1 ${liveEmployerFilter}
             `,
         [thirtyDaysAgo],
       ),
-      this.dataSource.query(`
+      this.dataSource.query<
+        Array<{ tier: string; subscribers: string; total_mrr: string }>
+      >(`
                 SELECT
                   s.tier,
                   COUNT(*) as subscribers,
@@ -178,17 +247,20 @@ export class AdminSubscriptionsController {
                     END
                   ), 0) as total_mrr
                 FROM subscriptions s
+                JOIN users u ON u.id = s."userId"
                 JOIN subscription_plans sp ON sp.tier::text = s.tier::text
-                WHERE s.status = 'ACTIVE'
+                WHERE s.status = 'ACTIVE' ${liveEmployerFilter}
                 GROUP BY s.tier
                 ORDER BY total_mrr DESC
             `),
     ]);
 
     const churn = churnRate[0];
+    const activeCount = Number(churn?.active || 0);
+    const cancelledCount = Number(churn?.cancelled || 0);
     const churnPercentage =
-      churn.active > 0
-        ? ((churn.cancelled / churn.active) * 100).toFixed(2)
+      activeCount > 0
+        ? ((cancelledCount / activeCount) * 100).toFixed(2)
         : '0.00';
 
     const result = {
@@ -221,8 +293,15 @@ export class AdminSubscriptionsController {
   }
 
   @Get('subscribers')
-  async getSubscribers() {
-    return this.dataSource.query(`
+  async getSubscribers(
+    @Query('includeTestAccounts') includeTestAccounts?: string,
+  ): Promise<unknown[]> {
+    const liveEmployerFilter =
+      includeTestAccounts === 'true'
+        ? ''
+        : `AND u."isTestAccount" = false AND u.role IN ('EMPLOYER', 'USER')`;
+
+    return this.dataSource.query<unknown[]>(`
       SELECT
         s.id,
         s.tier,
@@ -235,11 +314,13 @@ export class AdminSubscriptionsController {
         COALESCE(u."businessName", CONCAT(u."firstName", ' ', u."lastName"), u.email) as employer_name,
         u.email,
         u.id as user_id,
+        u."isTestAccount",
         COUNT(w.id) as worker_count
       FROM subscriptions s
       JOIN users u ON u.id = s."userId"
       LEFT JOIN workers w ON w."userId" = u.id AND w."isActive" = true
       WHERE s.status = 'ACTIVE'
+        ${liveEmployerFilter}
       GROUP BY s.id, u.id
       ORDER BY s."createdAt" DESC
     `);
@@ -249,9 +330,14 @@ export class AdminSubscriptionsController {
   async getTierUpgrades(
     @Query('days') days?: string,
     @Query('currency') currency?: string,
+    @Query('includeTestAccounts') includeTestAccounts?: string,
   ) {
     const lookbackDays = parseInt(days || '30', 10);
     const displayCurrency = currency || 'USD';
+    const liveEmployerFilter =
+      includeTestAccounts === 'true'
+        ? ''
+        : `AND u."isTestAccount" = false AND u.role IN ('EMPLOYER', 'USER')`;
 
     // Get exchange rate for conversions
     let exchangeRate = 1;
@@ -274,7 +360,23 @@ export class AdminSubscriptionsController {
     // Identify users who upgraded: their subscription was modified (updatedAt > createdAt)
     // after initial creation and their current tier is above FREE.
     // We join with SUBSCRIPTION transactions to capture any upgrade revenue.
-    const upgrades = await this.dataSource.query(
+    const upgrades = await this.dataSource.query<
+      Array<{
+        subscription_id: string;
+        current_tier: string;
+        subscribed_at: Date;
+        upgraded_at: Date;
+        amount: string;
+        currency: string;
+        billing_period?: string;
+        employer_name: string;
+        email: string;
+        user_id: string;
+        user_tier: string;
+        total_subscription_revenue: string;
+        worker_count: string;
+      }>
+    >(
       `
       SELECT
         s.id as subscription_id,
@@ -303,6 +405,7 @@ export class AdminSubscriptionsController {
         AND s.tier != 'FREE'
         AND EXTRACT(EPOCH FROM (s."updatedAt" - s."createdAt")) > 60
         AND s."updatedAt" >= NOW() - ($1 * INTERVAL '1 day')
+        ${liveEmployerFilter}
       GROUP BY s.id, u.id
       ORDER BY s."updatedAt" DESC
       `,
@@ -310,7 +413,13 @@ export class AdminSubscriptionsController {
     );
 
     // Tier upgrade revenue summary
-    const summary = await this.dataSource.query(
+    const summary = await this.dataSource.query<
+      Array<{
+        tier: string;
+        upgrade_count: string;
+        tier_revenue: string;
+      }>
+    >(
       `
       SELECT
         s.tier,
@@ -328,6 +437,7 @@ export class AdminSubscriptionsController {
         AND s.tier != 'FREE'
         AND EXTRACT(EPOCH FROM (s."updatedAt" - s."createdAt")) > 60
         AND s."updatedAt" >= NOW() - ($1 * INTERVAL '1 day')
+        ${liveEmployerFilter}
       GROUP BY s.tier
       ORDER BY upgrade_count DESC
       `,

@@ -65,11 +65,11 @@ export default function SubscriptionPlansPage() {
     // Queries
     const { data: dashboard, isLoading: dashboardLoading } = useQuery({
         queryKey: ['admin-subscription-dashboard'],
-        queryFn: adminPlans.dashboard,
+        queryFn: () => adminPlans.dashboard(),
     });
     const { data: stats, isLoading: statsLoading } = useQuery({
         queryKey: ['admin-plan-stats'],
-        queryFn: adminPlans.stats,
+        queryFn: () => adminPlans.stats(),
     });
     const { data: upgradesData, isLoading: upgradesLoading } = useQuery({
         queryKey: ['admin-tier-upgrades', upgradesDays],

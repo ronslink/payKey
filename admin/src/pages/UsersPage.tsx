@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Input, Typography, Tag, Button, Select, Space, Tooltip, Card, Row, Col, Avatar, Modal, message } from 'antd';
 import {
     SearchOutlined, EyeOutlined, CrownOutlined, StarOutlined,
     TrophyOutlined, WalletOutlined, UserOutlined, CheckCircleOutlined, ClockCircleOutlined,
-    ExclamationCircleOutlined, StopOutlined, DeleteOutlined,
+    ExclamationCircleOutlined, StopOutlined, DeleteOutlined, ExperimentOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { adminUsers, adminOperations } from '../api/client';
@@ -57,7 +57,25 @@ const initials = (name: string) => name?.split(' ').map(w => w[0]).join('').toUp
 
 // ─── Employer card row ────────────────────────────────────────────────────────
 
-function EmployerRow({ r, onClick, onDelete, canDelete, mobile }: { r: any; onClick: () => void; onDelete: () => void; canDelete: boolean; mobile?: boolean }) {
+function EmployerRow({
+    r,
+    onClick,
+    onDelete,
+    onToggleTestAccount,
+    canDelete,
+    canEdit,
+    togglingTest,
+    mobile,
+}: {
+    r: any;
+    onClick: () => void;
+    onDelete: () => void;
+    onToggleTestAccount: () => void;
+    canDelete: boolean;
+    canEdit: boolean;
+    togglingTest?: boolean;
+    mobile?: boolean;
+}) {
     const tier   = TIER[r.subscription_tier || 'FREE'];
     const status = SUB_STATUS[r.subscription_status] || null;
     const color  = employerColor(r.id || r.email || '');
@@ -85,7 +103,14 @@ function EmployerRow({ r, onClick, onDelete, canDelete, mobile }: { r: any; onCl
 
             {/* Name / business */}
             <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13, color: '#1e293b', lineHeight: 1.3 }}>{name}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: 13, color: '#1e293b', lineHeight: 1.3 }}>{name}</span>
+                    {r.isTestAccount && (
+                        <Tag color="orange" icon={<ExperimentOutlined />} style={{ margin: 0, fontSize: 10, lineHeight: '16px', borderRadius: 10 }}>
+                            Test / Team
+                        </Tag>
+                    )}
+                </div>
                 {r.businessName && r.businessName !== r.displayName && (
                     <div style={{ fontSize: 11, color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.businessName}</div>
                 )}
@@ -144,8 +169,20 @@ function EmployerRow({ r, onClick, onDelete, canDelete, mobile }: { r: any; onCl
 
             {/* Row actions */}
             <div style={{ flexShrink: 0, display: 'flex', gap: 2 }}>
+                {canEdit && (
+                    <Tooltip title={r.isTestAccount ? 'Unmark as test/team account (include in revenue)' : 'Mark as test/team account (exclude from revenue)'}>
+                        <Button
+                            icon={<ExperimentOutlined />}
+                            size="small"
+                            type="text"
+                            loading={togglingTest}
+                            style={{ color: r.isTestAccount ? '#f97316' : '#94a3b8' }}
+                            onClick={e => { e.stopPropagation(); onToggleTestAccount(); }}
+                        />
+                    </Tooltip>
+                )}
                 <Tooltip title="View employer details">
-                    <Button icon={<EyeOutlined />} size="small" type="text" onClick={e => { e.stopPropagation(); }} />
+                    <Button icon={<EyeOutlined />} size="small" type="text" onClick={e => { e.stopPropagation(); onClick(); }} />
                 </Tooltip>
                 {canDelete && (
                     <Tooltip title="Delete employer and all their data">
@@ -255,15 +292,37 @@ export default function UsersPage() {
     const queryClient = useQueryClient();
     const { user } = useAuth();
     const canDelete = user?.role === 'SUPER_ADMIN';
+    const canEdit = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
     const isMobile = useIsMobile();
     const [search, setSearch] = useState('');
     const [tier, setTier]     = useState<string | undefined>();
     const [subStatus, setSubStatus] = useState<string | undefined>();
+    const [accountType, setAccountType] = useState<'real' | 'test' | undefined>();
     const [page, setPage]     = useState(1);
 
+    const isTestAccountParam = accountType === 'test' ? true : accountType === 'real' ? false : undefined;
+
     const { data, isLoading } = useQuery({
-        queryKey: ['admin-users', search, tier, subStatus, page],
-        queryFn: () => adminUsers.list({ search: search || undefined, tier, subscriptionStatus: subStatus, page }),
+        queryKey: ['admin-users', search, tier, subStatus, accountType, page],
+        queryFn: () => adminUsers.list({ search: search || undefined, tier, subscriptionStatus: subStatus, isTestAccount: isTestAccountParam, page }),
+    });
+
+    const toggleTestMut = useMutation({
+        mutationFn: ({ id, isTestAccount }: { id: string; isTestAccount: boolean }) =>
+            adminUsers.setTestAccount(id, isTestAccount),
+        onSuccess: (res) => {
+            message.success(
+                res.isTestAccount
+                    ? `${res.email} marked as test/team account (excluded from revenue)`
+                    : `${res.email} marked as real customer account`,
+            );
+            queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+            queryClient.invalidateQueries({ queryKey: ['admin-users-summary'] });
+            queryClient.invalidateQueries({ queryKey: ['admin-dashboard'] });
+            queryClient.invalidateQueries({ queryKey: ['admin-tier-stats'] });
+            queryClient.invalidateQueries({ queryKey: ['admin-subscription-dashboard'] });
+        },
+        onError: (e: any) => message.error(e?.response?.data?.message || 'Failed to update account flag'),
     });
 
     // Summary query (unfiltered page 1 — for tier breakdown cards)
@@ -333,8 +392,20 @@ export default function UsersPage() {
                 <Space wrap>
                     {tier && <Tag closable onClose={() => setTier(undefined)} color="blue" style={{ borderRadius: 12 }}>Plan: {tier}</Tag>}
                     {subStatus && <Tag closable onClose={() => setSubStatus(undefined)} color={subStatus === 'ACTIVE' ? 'green' : 'orange'} style={{ borderRadius: 12 }}>Status: {subStatus.replace('_', ' ')}</Tag>}
+                    {accountType && <Tag closable onClose={() => setAccountType(undefined)} color={accountType === 'test' ? 'orange' : 'green'} style={{ borderRadius: 12 }}>{accountType === 'test' ? 'Test / Team' : 'Real Customers'}</Tag>}
                 </Space>
                 <Space wrap>
+                    <Select
+                        placeholder="Account Type"
+                        allowClear
+                        style={{ width: 155 }}
+                        value={accountType}
+                        onChange={v => { setAccountType(v); setPage(1); }}
+                        options={[
+                            { value: 'real', label: 'Real Customers' },
+                            { value: 'test', label: 'Test / Team' },
+                        ]}
+                    />
                     <Select placeholder="Sub Status" allowClear style={{ width: 150 }} value={subStatus} onChange={v => { setSubStatus(v); setPage(1); }}
                         options={['ACTIVE', 'PAST_DUE', 'CANCELLED', 'EXPIRED'].map(s => ({
                             value: s,
@@ -378,7 +449,10 @@ export default function UsersPage() {
                                 queryClient.invalidateQueries({ queryKey: ['admin-users'] });
                                 queryClient.invalidateQueries({ queryKey: ['admin-users-summary'] });
                             })}
+                            onToggleTestAccount={() => toggleTestMut.mutate({ id: r.id, isTestAccount: !r.isTestAccount })}
+                            togglingTest={toggleTestMut.isPending && toggleTestMut.variables?.id === r.id}
                             canDelete={canDelete}
+                            canEdit={canEdit}
                             mobile={isMobile}
                         />
                     ))

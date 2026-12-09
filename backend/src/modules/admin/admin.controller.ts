@@ -2,6 +2,9 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
+  Body,
+  Req,
   Query,
   Param,
   UseGuards,
@@ -24,8 +27,14 @@ export class AdminController {
   // ─── Analytics ──────────────────────────────────────────────────────────────
 
   @Get('analytics/dashboard')
-  async getDashboard(@Query('currency') currency: string = 'USD') {
-    return this.adminService.getDashboardMetrics(currency);
+  async getDashboard(
+    @Query('currency') currency: string = 'USD',
+    @Query('includeTestAccounts') includeTestAccounts?: string,
+  ) {
+    return this.adminService.getDashboardMetrics(
+      currency,
+      includeTestAccounts === 'true',
+    );
   }
 
   @Get('analytics/infra')
@@ -40,13 +49,34 @@ export class AdminController {
     @Query('search') search?: string,
     @Query('page') page = '1',
     @Query('limit') limit = '20',
+    @Query('isTestAccount') isTestAccount?: string,
   ) {
-    return this.adminService.getUsers(search, parseInt(page), parseInt(limit));
+    return this.adminService.getUsers(
+      search,
+      parseInt(page),
+      parseInt(limit),
+      isTestAccount !== undefined ? isTestAccount === 'true' : undefined,
+    );
   }
 
   @Get('users/:id')
   async getUserDetail(@Param('id') id: string) {
     return this.adminService.getUserDetail(id);
+  }
+
+  @Patch('users/:id/test-account')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  async setUserTestAccount(
+    @Param('id') id: string,
+    @Body() body: { isTestAccount: boolean },
+    @Req() req: { user: { userId: string }; ip?: string },
+  ) {
+    return this.adminService.updateUserTestAccount(
+      id,
+      Boolean(body.isTestAccount),
+      req.user.userId,
+      req.ip,
+    );
   }
 
   // ─── Workers ────────────────────────────────────────────────────────────────

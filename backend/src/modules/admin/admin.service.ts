@@ -2,12 +2,13 @@ import {
   Injectable,
   Logger,
   Inject,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource } from 'typeorm';
 import Redis from 'ioredis';
 import * as os from 'os';
 import { exec } from 'child_process';
@@ -120,12 +121,22 @@ export class AdminService {
 
   // ─── Analytics Dashboard ───────────────────────────────────────────────────
 
-  async getDashboardMetrics(displayCurrency: string = 'USD') {
-    const cacheKey = `admin_dashboard_metrics_${displayCurrency}`;
+  async getDashboardMetrics(
+    displayCurrency: string = 'USD',
+    includeTestAccounts: boolean = false,
+  ) {
+    const cacheKey = `admin_dashboard_metrics_${displayCurrency}_${includeTestAccounts ? 'all' : 'live'}`;
     const cached = await this.cacheManager.get(cacheKey);
     if (cached) {
       return { ...cached, displayCurrency };
     }
+
+    const excludeTestUserClause = includeTestAccounts
+      ? ''
+      : 'AND u."isTestAccount" = false';
+    const liveEmployerFilter = includeTestAccounts
+      ? ''
+      : `AND u."isTestAccount" = false AND u.role IN ('EMPLOYER', 'USER')`;
 
     const rates: Record<string, number> = {};
     const getRate = async (from: string, to: string) => {
@@ -172,6 +183,7 @@ export class AdminService {
 
     const [
       totalUsers,
+      testAccountCount,
       activeUsers30d,
       newUsers7d,
       totalWorkers,
@@ -186,15 +198,37 @@ export class AdminService {
       pendingPortalInvites,
     ] = await Promise.all([
       // Total registered employers
-      this.userRepo.count({ where: { role: In(['EMPLOYER', 'USER']) as any } }),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+        SELECT COUNT(*) as count
+        FROM users u
+        WHERE u.role IN ('EMPLOYER', 'USER')
+          ${excludeTestUserClause}
+      `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
+
+      // Count of flagged test/team accounts
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+        SELECT COUNT(*) as count
+        FROM users u
+        WHERE u.role IN ('EMPLOYER', 'USER')
+          AND u."isTestAccount" = true
+      `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
 
       // Active users in last 30 days (have a transaction or payroll in 30d)
       this.dataSource
-        .query(
+        .query<Array<{ count?: string }>>(
           `
         SELECT COUNT(DISTINCT u.id)
         FROM users u
         WHERE u.role IN ('EMPLOYER', 'USER')
+          ${excludeTestUserClause}
           AND u."updatedAt" > NOW() - INTERVAL '30 days'
       `,
         )
@@ -202,30 +236,53 @@ export class AdminService {
 
       // New accounts registered in the last 7 days
       this.dataSource
-        .query(
+        .query<Array<{ count?: string }>>(
           `
         SELECT COUNT(*) as count
         FROM users u
         WHERE u.role IN ('EMPLOYER', 'USER')
+          ${excludeTestUserClause}
           AND u."createdAt" >= NOW() - INTERVAL '7 days'
       `,
         )
         .then((r) => parseInt(r[0]?.count || '0')),
 
       // Total workers
-      this.workerRepo.count(),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+        SELECT COUNT(*) as count
+        FROM workers w
+        JOIN users u ON u.id = w."userId"
+        WHERE 1=1
+          ${excludeTestUserClause}
+      `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
 
       // Active workers
-      this.workerRepo.count({ where: { isActive: true } }),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+        SELECT COUNT(*) as count
+        FROM workers w
+        JOIN users u ON u.id = w."userId"
+        WHERE w."isActive" = true
+          ${excludeTestUserClause}
+      `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
 
       // All-time revenue from successful subscription payments
       this.dataSource
-        .query(
+        .query<Array<{ currency?: string; total: string }>>(
           `
-        SELECT currency, COALESCE(SUM(amount), 0) as total
-        FROM subscription_payments
-        WHERE status = 'COMPLETED'
-        GROUP BY currency
+        SELECT sp.currency, COALESCE(SUM(sp.amount), 0) as total
+        FROM subscription_payments sp
+        JOIN users u ON u.id = sp."userId"::uuid
+        WHERE sp.status = 'COMPLETED'
+          ${liveEmployerFilter}
+        GROUP BY sp.currency
       `,
         )
         .then(async (rows) => {
@@ -242,13 +299,15 @@ export class AdminService {
 
       // Revenue this month
       this.dataSource
-        .query(
+        .query<Array<{ currency?: string; total: string }>>(
           `
-        SELECT currency, COALESCE(SUM(amount), 0) as total
-        FROM subscription_payments
-        WHERE status = 'COMPLETED'
-          AND "createdAt" >= DATE_TRUNC('month', NOW())
-        GROUP BY currency
+        SELECT sp.currency, COALESCE(SUM(sp.amount), 0) as total
+        FROM subscription_payments sp
+        JOIN users u ON u.id = sp."userId"::uuid
+        WHERE sp.status = 'COMPLETED'
+          AND sp."createdAt" >= DATE_TRUNC('month', NOW())
+          ${liveEmployerFilter}
+        GROUP BY sp.currency
       `,
         )
         .then(async (rows) => {
@@ -264,24 +323,38 @@ export class AdminService {
         }),
 
       // Subscription tier distribution
-      this.dataSource.query(`
+      this.dataSource.query<Array<{ tier: string; count: string }>>(`
         SELECT s.tier, COUNT(*) as count
         FROM subscriptions s
+        JOIN users u ON u.id = s."userId"
         WHERE s.status = 'ACTIVE'
+          ${liveEmployerFilter}
         GROUP BY s.tier
         ORDER BY count DESC
       `),
 
       // Payrolls processed (pay periods that have been paid)
-      this.payPeriodRepo.count({ where: { status: 'COMPLETED' as any } }),
+      this.dataSource
+        .query<Array<{ count?: string }>>(
+          `
+        SELECT COUNT(*) as count
+        FROM pay_periods pp
+        JOIN users u ON u.id = pp."userId"
+        WHERE pp.status = 'COMPLETED'
+          ${excludeTestUserClause}
+      `,
+        )
+        .then((r) => parseInt(r[0]?.count || '0')),
 
       // Total payroll volume (sum of net pay from paid payroll records)
       this.dataSource
-        .query(
+        .query<Array<{ total?: string }>>(
           `
         SELECT COALESCE(SUM(pr."netSalary"), 0) as total
         FROM payroll_records pr
+        JOIN users u ON u.id = pr."userId"
         WHERE pr.status IN ('paid', 'finalized')
+          ${excludeTestUserClause}
       `,
         )
         .then((r) => parseFloat(r[0]?.total || '0')),
@@ -311,33 +384,45 @@ export class AdminService {
     ]);
 
     // Revenue chart — last 12 months
-    const revenueChartRaw = await this.dataSource.query(`
+    const revenueChartRaw = await this.dataSource.query<
+      Array<{
+        month: string;
+        month_date: Date;
+        currency?: string;
+        revenue: string;
+      }>
+    >(`
       SELECT
         TO_CHAR(DATE_TRUNC('month', sp."createdAt"), 'Mon YYYY') as month,
         DATE_TRUNC('month', sp."createdAt") as month_date,
         sp.currency,
         COALESCE(SUM(sp.amount), 0) as revenue
       FROM subscription_payments sp
+      JOIN users u ON u.id = sp."userId"::uuid
       WHERE sp.status = 'COMPLETED'
         AND sp."createdAt" >= NOW() - INTERVAL '12 months'
+        ${liveEmployerFilter}
       GROUP BY DATE_TRUNC('month', sp."createdAt"), TO_CHAR(DATE_TRUNC('month', sp."createdAt"), 'Mon YYYY'), sp.currency
       ORDER BY month_date ASC
     `);
 
-    const revenueByMonthMap = new Map();
+    const revenueByMonthMap = new Map<
+      string,
+      { month: string; revenue: number; revenueOriginal: number }
+    >();
     for (const row of revenueChartRaw) {
       const rate = await getRate(row.currency || 'USD', displayCurrency);
       const amount = parseFloat(row.revenue);
       const convertedAmount = amount * rate;
 
-      if (!revenueByMonthMap.has(row.month)) {
+      const existing = revenueByMonthMap.get(row.month);
+      if (!existing) {
         revenueByMonthMap.set(row.month, {
           month: row.month,
           revenue: convertedAmount,
           revenueOriginal: amount,
         });
       } else {
-        const existing = revenueByMonthMap.get(row.month);
         existing.revenue += convertedAmount;
         existing.revenueOriginal += amount;
       }
@@ -345,16 +430,25 @@ export class AdminService {
     const revenueChart = Array.from(revenueByMonthMap.values());
 
     // Payroll volume chart — last 12 months
-    const payrollChart = await this.dataSource.query(`
+    const payrollChart = await this.dataSource.query<
+      Array<{
+        month: string;
+        month_date: Date;
+        payrolls: string;
+        volume: string;
+      }>
+    >(`
       SELECT
         TO_CHAR(DATE_TRUNC('month', pp."startDate"), 'Mon YYYY') as month,
         DATE_TRUNC('month', pp."startDate") as month_date,
         COUNT(*) as payrolls,
         COALESCE(SUM(pr."netSalary"), 0) as volume
       FROM pay_periods pp
+      JOIN users u ON u.id = pp."userId"
       LEFT JOIN payroll_records pr ON pr."payPeriodId" = pp.id AND pr.status IN ('paid', 'finalized')
       WHERE pp.status IN ('COMPLETED', 'CLOSED')
         AND pp."startDate" >= NOW() - INTERVAL '12 months'
+        ${excludeTestUserClause}
       GROUP BY DATE_TRUNC('month', pp."startDate")
       ORDER BY month_date ASC
     `);
@@ -362,6 +456,8 @@ export class AdminService {
     const result = {
       summary: {
         totalUsers,
+        testAccountCount,
+        includeTestAccounts,
         activeUsers30d,
         newUsers7d,
         totalWorkers,
@@ -785,8 +881,49 @@ export class AdminService {
 
   // ─── Users ──────────────────────────────────────────────────────────────────
 
-  async getUsers(search?: string, page = 1, limit = 20) {
-    const query = this.dataSource.query(
+  async getUsers(
+    search?: string,
+    page = 1,
+    limit = 20,
+    isTestAccount?: boolean,
+  ) {
+    const conditions: string[] = [`u.role IN ('EMPLOYER', 'USER')`];
+    const params: Array<string | boolean> = [];
+    let paramIdx = 1;
+
+    if (search) {
+      conditions.push(
+        `(u.email ILIKE $${paramIdx} OR u."firstName" ILIKE $${paramIdx} OR u."lastName" ILIKE $${paramIdx} OR u."businessName" ILIKE $${paramIdx})`,
+      );
+      params.push(`%${search}%`);
+      paramIdx++;
+    }
+
+    if (isTestAccount !== undefined) {
+      conditions.push(`u."isTestAccount" = $${paramIdx}`);
+      params.push(isTestAccount);
+      paramIdx++;
+    }
+
+    const whereClause = conditions.join(' AND ');
+
+    const query = this.dataSource.query<
+      Array<{
+        id: string;
+        email: string;
+        firstName?: string;
+        lastName?: string;
+        businessName?: string;
+        role: string;
+        tier: string;
+        isTestAccount: boolean;
+        walletBalance: string;
+        createdAt: Date;
+        subscription_status?: string;
+        subscription_tier?: string;
+        worker_count: string;
+      }>
+    >(
       `
       SELECT
         u.id,
@@ -796,6 +933,7 @@ export class AdminService {
         u."businessName",
         u.role,
         u.tier,
+        u."isTestAccount",
         u."walletBalance",
         u."createdAt",
         s.status as subscription_status,
@@ -804,28 +942,26 @@ export class AdminService {
       FROM users u
       LEFT JOIN subscriptions s ON s."userId" = u.id AND s.status = 'ACTIVE'
       LEFT JOIN workers w ON w."userId" = u.id AND w."isActive" = true
-      WHERE u.role IN ('EMPLOYER', 'USER')
-        ${search ? `AND (u.email ILIKE $1 OR u."firstName" ILIKE $1 OR u."lastName" ILIKE $1 OR u."businessName" ILIKE $1)` : ''}
+      WHERE ${whereClause}
       GROUP BY u.id, s.status, s.tier
       ORDER BY u."createdAt" DESC
       LIMIT ${limit} OFFSET ${(page - 1) * limit}
     `,
-      search ? [`%${search}%`] : [],
+      params,
     );
 
-    const countQuery = this.dataSource.query(
+    const countQuery = this.dataSource.query<Array<{ total?: string }>>(
       `
       SELECT COUNT(*) as total FROM users u
-      WHERE u.role IN ('EMPLOYER', 'USER')
-        ${search ? `AND (u.email ILIKE $1 OR u."firstName" ILIKE $1 OR u."lastName" ILIKE $1 OR u."businessName" ILIKE $1)` : ''}
+      WHERE ${whereClause}
     `,
-      search ? [`%${search}%`] : [],
+      params,
     );
 
     const [users, countResult] = await Promise.all([query, countQuery]);
 
     return {
-      data: users.map((u: any) => ({
+      data: users.map((u) => ({
         ...u,
         workerCount: parseInt(u.worker_count),
         displayName:
@@ -836,6 +972,51 @@ export class AdminService {
       total: parseInt(countResult[0]?.total || '0'),
       page,
       limit,
+    };
+  }
+
+  async updateUserTestAccount(
+    userId: string,
+    isTestAccount: boolean,
+    adminUserId: string,
+    ipAddress?: string,
+  ) {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException(`User ${userId} not found`);
+    }
+
+    const oldValue = user.isTestAccount;
+    await this.userRepo.update(userId, { isTestAccount });
+
+    // Invalidate cached dashboard & subscription metrics so updated revenue shows immediately
+    const currencies = ['USD', 'KES', 'EUR'];
+    const modes = ['live', 'all'];
+    await Promise.all(
+      currencies.flatMap((currency) =>
+        modes.flatMap((mode) => [
+          this.cacheManager.del(`admin_dashboard_metrics_${currency}_${mode}`),
+          this.cacheManager.del(
+            `admin_subscription_dashboard_${currency}_${mode}`,
+          ),
+        ]),
+      ),
+    );
+
+    await this.logAction({
+      adminUserId,
+      action: 'UPDATE_TEST_ACCOUNT_FLAG',
+      entityType: 'USER',
+      entityId: userId,
+      oldValues: { isTestAccount: oldValue },
+      newValues: { isTestAccount },
+      ipAddress,
+    });
+
+    return {
+      id: user.id,
+      email: user.email,
+      isTestAccount,
     };
   }
 

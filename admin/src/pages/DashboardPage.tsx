@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
     Row, Col, Card, Typography, Spin, Alert, Table, Tag, Button, Tooltip, Select,
-    Badge, Avatar, Space
+    Badge, Avatar, Space, Switch
 } from 'antd';
 import {
     TeamOutlined, UserOutlined, DollarOutlined, CustomerServiceOutlined, ReloadOutlined,
@@ -94,14 +94,15 @@ function StatCard({ title, value, prefix, suffix, color, trend, trendValue, icon
 
 export default function DashboardPage() {
     const [currency, setCurrency] = useState('USD');
+    const [includeTestAccounts, setIncludeTestAccounts] = useState(false);
     const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
-        queryKey: ['admin-dashboard', currency],
-        queryFn: () => adminAnalytics.dashboard(currency),
+        queryKey: ['admin-dashboard', currency, includeTestAccounts],
+        queryFn: () => adminAnalytics.dashboard(currency, includeTestAccounts),
         refetchInterval: 60000,
     });
     const { data: tierStats, isLoading: tierStatsLoading } = useQuery({
-        queryKey: ['admin-tier-stats'],
-        queryFn: adminPlans.stats,
+        queryKey: ['admin-tier-stats', includeTestAccounts],
+        queryFn: () => adminPlans.stats(includeTestAccounts),
         refetchInterval: 60000,
     });
     const { data: supportData } = useQuery({
@@ -187,7 +188,17 @@ export default function DashboardPage() {
                     <Title level={3} style={{ margin: 0, color: '#1f2937' }}>Dashboard Overview</Title>
                     <Text style={{ color: '#6b7280' }}>Real-time insights into your business performance</Text>
                 </div>
-                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <Tooltip title="Toggle to include accounts marked as Test / Team in revenue and usage metrics">
+                        <Space size={6} style={{ background: '#fff', padding: '4px 10px', borderRadius: 8, border: '1px solid #e5e7eb' }}>
+                            <Switch
+                                size="small"
+                                checked={includeTestAccounts}
+                                onChange={setIncludeTestAccounts}
+                            />
+                            <Text style={{ fontSize: 12, color: '#4b5563' }}>Include test/team</Text>
+                        </Space>
+                    </Tooltip>
                     <Select
                         value={currency}
                         onChange={setCurrency}
@@ -206,6 +217,15 @@ export default function DashboardPage() {
                 </div>
             </div>
 
+            {!includeTestAccounts && (summary.testAccountCount || 0) > 0 && (
+                <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 20, borderRadius: 10 }}
+                    message={`Excluding ${summary.testAccountCount} test/team account${summary.testAccountCount === 1 ? '' : 's'} from revenue, MRR, and usage metrics.`}
+                />
+            )}
+
             {/* Key Metrics */}
             <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
                 <Col xs={24} sm={12} lg={6}>
@@ -215,8 +235,6 @@ export default function DashboardPage() {
                         prefix={currency === 'USD' ? '$' : currency === 'EUR' ? '€' : ''}
                         suffix={currency === 'KES' ? ' KES' : ''}
                         color="#6366f1"
-                        trend="up"
-                        trendValue={12}
                         icon={<DollarOutlined />}
                     />
                 </Col>
@@ -227,8 +245,6 @@ export default function DashboardPage() {
                         prefix={currency === 'USD' ? '$' : currency === 'EUR' ? '€' : ''}
                         suffix={currency === 'KES' ? ' KES' : ''}
                         color="#10b981"
-                        trend="up"
-                        trendValue={8}
                         icon={<DollarOutlined />}
                     />
                 </Col>
@@ -237,8 +253,6 @@ export default function DashboardPage() {
                         title="Active Users"
                         value={summary.activeUsers30d || 0}
                         color="#f59e0b"
-                        trend="up"
-                        trendValue={15}
                         icon={<UserOutlined />}
                     />
                 </Col>
