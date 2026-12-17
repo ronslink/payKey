@@ -853,10 +853,7 @@ export class PaymentsController {
     // The verified provider invoice must always reference this exact transaction.
     const byCheckout = checkout && tx.providerRef !== tx.id;
     const result = await this.intaSendService
-      .getPaymentStatus(
-        byCheckout ? tx.providerRef : invoiceId,
-        byCheckout ? 'checkout' : 'invoice',
-      )
+      .getPaymentStatus(invoiceId, byCheckout ? tx.providerRef : undefined)
       .catch(() => {
         throw new ServiceUnavailableException(
           'Deposit verification unavailable',
@@ -899,7 +896,7 @@ export class PaymentsController {
     if (
       requested === TransactionStatus.SUCCESS &&
       state === 'COMPLETE' &&
-      clearing !== 'CLEARING'
+      (!clearing || clearing === 'AVAILABLE')
     )
       return;
     if (
@@ -983,8 +980,8 @@ export class PaymentsController {
       // Bank checkout IDs and M-Pesa invoice IDs are different provider references.
       // Retrieve using the reference saved by our initiation, never a caller's invoice alone.
       const result = await this.intaSendService.getPaymentStatus(
-        transaction.providerRef || invoiceId,
-        isMpesa ? 'invoice' : 'checkout',
+        invoiceId,
+        isMpesa ? undefined : transaction.providerRef || undefined,
       );
       const invoice = result?.invoice;
       const value = Number(invoice?.value);

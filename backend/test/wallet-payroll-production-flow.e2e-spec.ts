@@ -217,8 +217,8 @@ describe('Wallet Top-up to Payroll Payout Production Flow E2E', () => {
     expect(Number(clearingUser.walletBalance)).toBe(0);
 
     expect(intaSendMock.getPaymentStatus).toHaveBeenCalledWith(
+      'payment-invoice',
       'sandbox-topup-checkout',
-      'checkout',
     );
     await deliverTopup('COMPLETE');
     process.env.NODE_ENV = originalNodeEnv;

@@ -264,6 +264,7 @@ describe('production webhook enforcement', () => {
     { invoice_id: 'other' },
     { state: 'PENDING' },
     { clearing_status: 'CLEARING' },
+    { clearing_status: 'ON-HOLD' },
   ])('does not credit an unconfirmed deposit (%j)', async (mismatch) => {
     const { controller, manager, getPaymentStatus } = makeController();
     const tx = {
@@ -374,7 +375,7 @@ describe('production webhook enforcement', () => {
       'SELECT pg_advisory_xact_lock(hashtext($1))',
       ['stripe-billing:owner'],
     );
-    expect(getPaymentStatus).toHaveBeenCalledWith('provider-id', 'checkout');
+    expect(getPaymentStatus).toHaveBeenCalledWith('provider-id', 'provider-id');
     expect(manager.save).toHaveBeenCalledWith(
       SubscriptionPayment,
       expect.objectContaining({

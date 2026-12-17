@@ -1,4 +1,5 @@
 import * as crypto from 'crypto';
+import { of } from 'rxjs';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { IntaSendService } from './intasend.service';
@@ -18,6 +19,19 @@ describe('IntaSendService webhook verification', () => {
   } as unknown as ConfigService;
 
   const service = new IntaSendService(configService, {} as HttpService);
+
+  it('always checks invoice_id and also binds the checkout when known', async () => {
+    const post = jest.fn().mockReturnValue(of({ data: { invoice: {} } }));
+    const client = new IntaSendService(configService, {
+      post,
+    } as unknown as HttpService);
+    await client.getPaymentStatus('invoice-one', 'checkout-one');
+    await client.getPaymentStatus('invoice-two');
+    expect(post.mock.calls.map((call) => call[1])).toEqual([
+      { invoice_id: 'invoice-one', checkout_id: 'checkout-one' },
+      { invoice_id: 'invoice-two' },
+    ]);
+  });
 
   it('accepts the configured webhook challenge', () => {
     expect(

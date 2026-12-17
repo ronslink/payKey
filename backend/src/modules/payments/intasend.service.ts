@@ -324,11 +324,11 @@ export class IntaSendService {
   }
 
   /**
-   * Retrieve an invoice by our stored collection or checkout reference.
+   * Check the merchant invoice and, for hosted payments, bind it to our checkout.
    */
   async getPaymentStatus(
-    reference: string,
-    referenceType: 'invoice' | 'checkout' = 'invoice',
+    invoiceId: string,
+    checkoutId?: string,
   ): Promise<{
     invoice: {
       invoice_id: string;
@@ -340,7 +340,7 @@ export class IntaSendService {
       provider?: string;
     };
   }> {
-    // Re-read the provider invoice before granting paid subscription access.
+    // The status API always requires invoice_id, including for hosted checkouts.
     const response = await lastValueFrom(
       this.httpService.post<{
         invoice: {
@@ -354,7 +354,10 @@ export class IntaSendService {
         };
       }>(
         `${this.baseUrl}/v1/payment/status/`,
-        { [`${referenceType}_id`]: reference },
+        {
+          invoice_id: invoiceId,
+          ...(checkoutId ? { checkout_id: checkoutId } : {}),
+        },
         {
           headers: {
             Authorization: `Bearer ${this.secretKey}`,
