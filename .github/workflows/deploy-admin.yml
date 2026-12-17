@@ -99,6 +99,14 @@ jobs:
               -p 127.0.0.1:1971:80 --network paykey-network-prod \
               --health-cmd 'wget -q --spider http://127.0.0.1/' --health-interval 30s \
               --health-timeout 10s --health-retries 3 --health-start-period 10s "$ADMIN_IMAGE"
-            curl --retry 5 --retry-connrefused --retry-delay 1 -fsS --max-time 4 http://127.0.0.1:1971/login -o /dev/null
+            # The published port can briefly reset connections before nginx listens.
+            # Keep rollback armed until the new container serves the login page.
+            attempts=0
+            until curl -fsS --max-time 3 http://127.0.0.1:1971/login -o /dev/null; do
+              attempts=$((attempts + 1))
+              test "$attempts" -lt 12 || exit 1
+              test "$(docker inspect -f '{{.State.Running}}' paykey_admin_prod)" = true || exit 1
+              sleep 1
+            done
             trap - EXIT
             echo "Admin dashboard ready. Prior image and container retained."
