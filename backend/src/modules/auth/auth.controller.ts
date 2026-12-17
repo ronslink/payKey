@@ -1,5 +1,6 @@
 import {
   Controller,
+  Headers,
   Req,
   UseGuards,
   Post,
@@ -56,17 +57,30 @@ export class AuthController {
     medium: { limit: 12, ttl: 60000 },
   })
   @UsePipes(new ValidationPipe({ whitelist: true }))
-  async login(@Body() loginDto: LoginDto) {
+  async login(
+    @Body() loginDto: LoginDto,
+    @Headers('cf-access-jwt-assertion') assertion?: string,
+  ) {
     return this.authService.loginWithPassword(
       loginDto.email,
       loginDto.password,
+      assertion,
     );
   }
 
   @Post('logout')
   @UseGuards(JwtAuthGuard, AdminGuard)
-  async logout(@Req() req: { user: { userId: string; sessionId: string } }) {
-    return this.authService.logoutAdmin(req.user.userId, req.user.sessionId);
+  async logout(
+    @Req()
+    req: {
+      user: { userId: string; sessionId: string; accessOperator?: string };
+    },
+  ) {
+    return this.authService.logoutAdmin(
+      req.user.userId,
+      req.user.sessionId,
+      req.user.accessOperator,
+    );
   }
 
   @Post('social')

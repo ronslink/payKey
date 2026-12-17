@@ -43,19 +43,27 @@ describe('admin sign-in across two backend processes', () => {
       );
     try {
       const first = await login();
-      await expect(strategy.validate(first)).resolves.toMatchObject({
+      await expect(
+        strategy.validate({ headers: {} }, first),
+      ).resolves.toMatchObject({
         userId: account.id,
       });
       const next = await login();
-      await expect(strategy.validate(first)).rejects.toMatchObject({
+      await expect(
+        strategy.validate({ headers: {} }, first),
+      ).rejects.toMatchObject({
         status: 401,
       });
       await auth.logoutAdmin(account.id, first.jti);
-      await expect(strategy.validate(next)).resolves.toMatchObject({
+      await expect(
+        strategy.validate({ headers: {} }, next),
+      ).resolves.toMatchObject({
         userId: account.id,
       });
       await auth.logoutAdmin(account.id, next.jti);
-      await expect(strategy.validate(next)).rejects.toMatchObject({
+      await expect(
+        strategy.validate({ headers: {} }, next),
+      ).rejects.toMatchObject({
         status: 401,
       });
     } finally {

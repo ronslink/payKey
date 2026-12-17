@@ -15,7 +15,9 @@ const required = [
   "BACKEND_IMAGE",
   "RELEASE_COMMIT",
 ];
+const access = ["CF_ACCESS_TEAM", "CF_ACCESS_AUD", "CF_ACCESS_OPERATORS"];
 const optional = [
+  ...access,
   "INTASEND_CHALLENGE",
   "INTASEND_WEBHOOK_SECRET",
   "GOOGLE_CLIENT_ID",
@@ -37,6 +39,12 @@ const optional = [
 ];
 
 function createProductionEnvironment(source) {
+  if (
+    access.some((name) => source[name]) &&
+    access.some((name) => !source[name]?.trim())
+  ) {
+    throw new Error("Incomplete Cloudflare Access configuration");
+  }
   const missing = required.filter((name) => !source[name]?.trim());
   if (missing.length)
     throw new Error(`Missing required configuration: ${missing.join(", ")}`);

@@ -186,6 +186,9 @@ jobs:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          CF_ACCESS_TEAM: ${{ vars.CF_ACCESS_TEAM }}
+          CF_ACCESS_AUD: ${{ vars.CF_ACCESS_AUD }}
+          CF_ACCESS_OPERATORS: ${{ secrets.CF_ACCESS_OPERATORS }}
           REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
           INTASEND_PUBLISHABLE_KEY: ${{ secrets.INTASEND_PUB_KEY_PROD }}
           INTASEND_SECRET_KEY: ${{ secrets.INTASEND_SECRET_KEY_PROD }}

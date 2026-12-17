@@ -22,6 +22,9 @@ services:
       # Optional: enables what3words -> coordinates lookup for geofence setup.
       W3W_API_KEY: ${W3W_API_KEY:-}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      CF_ACCESS_TEAM: ${CF_ACCESS_TEAM:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      CF_ACCESS_OPERATORS: ${CF_ACCESS_OPERATORS:-}
       INTASEND_PUBLISHABLE_KEY: ${INTASEND_PUBLISHABLE_KEY:?A live publishable key is required}
       INTASEND_SECRET_KEY: ${INTASEND_SECRET_KEY:?A live secret key is required}
       INTASEND_IS_LIVE: 'true'

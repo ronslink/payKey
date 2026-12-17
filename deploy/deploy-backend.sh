@@ -13,6 +13,11 @@ candidate="$release_dir/.env.candidate"
 [[ -f "$candidate" && ! -L "$candidate" ]] || { echo 'A regular candidate environment file is required'; exit 1; }
 [[ -s /opt/paykey/ca-certificate.crt && -f /opt/paykey/ca-certificate.crt ]] || { echo 'Install the managed database CA certificate before release'; exit 1; }
 chmod 600 "$candidate"
+# Once enabled, a missing CI setting must not silently disable operator MFA.
+if [[ -f /opt/paykey/.env ]] && grep -q '^CF_ACCESS_TEAM="[^"]' /opt/paykey/.env && ! grep -q '^CF_ACCESS_TEAM="[^"]' "$candidate"; then
+  echo 'Missing previously enabled Cloudflare Access configuration'
+  exit 1
+fi
 backend=(docker compose -p "$project" --env-file "$candidate" -f "$release_dir/deploy/docker-compose.backend.yml")
 infra=(docker compose -p "$project" --env-file "$candidate" -f "$release_dir/deploy/docker-compose.infra.yml")
 
@@ -45,6 +50,8 @@ if [[ -e "$firebase_file" || -L "$firebase_file" ]]; then
   chmod 640 "$firebase_file"
 fi
 "${backend[@]}" run --rm --no-deps backend node scripts/audit-production.cjs --configuration-only
+# Run the app's parser against the candidate before stopping production.
+"${backend[@]}" run --rm --no-deps backend node -e 'const { AdminAccess } = require("./dist/src/modules/auth/admin-access"); new AdminAccess({get: key => process.env[key]});'
 # This launch introduces no migrations. Refuse every pending legacy migration
 # before stopping writers: old scripts may destroy data or assume prior schema
 # synchronization. Any required SQL needs a separate reviewed/rehearsed step.

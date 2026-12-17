@@ -8,6 +8,7 @@ import { getJwtSecret } from './jwt.config';
 
 interface JwtUser {
   sessionId?: string;
+  accessOperator?: string;
   userId: string;
   email: string;
   tier: string;
@@ -36,16 +37,28 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
+      passReqToCallback: true,
       algorithms: ['HS256'],
       secretOrKey: getJwtSecret(configService),
     });
   }
 
-  async validate(payload: JwtPayload): Promise<JwtUser> {
+  async validate(
+    req: { headers: Record<string, string | string[] | undefined> },
+    payload: JwtPayload,
+  ): Promise<JwtUser> {
+    let operator: string | undefined;
     if (isAdminRole(payload.role)) {
-      await this.sessions.check(payload.sub, payload.role, payload.jti);
+      const assertion = req.headers['cf-access-jwt-assertion'];
+      operator = await this.sessions.check(
+        payload.sub,
+        payload.role,
+        payload.jti,
+        typeof assertion === 'string' ? assertion : undefined,
+      );
     }
     return {
+      ...(operator ? { accessOperator: operator } : {}),
       ...(payload.jti ? { sessionId: payload.jti } : {}),
       userId: payload.sub, // 'sub' is standard, but we also put 'userId' in payload
       email: payload.email,

@@ -40,7 +40,7 @@ export class AuthService {
     private readonly sessions: AdminSessions,
   ) {}
 
-  async loginWithPassword(email: string, password: string) {
+  async loginWithPassword(email: string, password: string, assertion?: string) {
     const user = await this.usersService.findOneByEmail(email);
     if (
       !user?.passwordHash ||
@@ -50,13 +50,13 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
     if (!isAdminRole(user.role)) return this.login(user);
-    const id = await this.sessions.issue(user);
+    const id = await this.sessions.issue(user, assertion);
     this.logger.log({ event: 'admin_login', userId: user.id });
     return this.login(user, id);
   }
 
-  async logoutAdmin(userId: string, id: string) {
-    await this.sessions.revoke(userId, id);
+  async logoutAdmin(userId: string, id: string, operator?: string) {
+    await this.sessions.revoke(userId, id, operator);
     this.logger.log({ event: 'admin_logout', userId });
     return { success: true };
   }

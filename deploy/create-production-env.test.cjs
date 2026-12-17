@@ -20,6 +20,23 @@ const fixture = {
   RELEASE_COMMIT: "b".repeat(40),
 };
 
+test("stages Access settings together and rejects partial protection", () => {
+  const values = {
+    ...fixture,
+    CF_ACCESS_TEAM: "example-team",
+    CF_ACCESS_AUD: "c".repeat(64),
+    CF_ACCESS_OPERATORS:
+      "37da7aa2-382e-4295-8968-a54966e59c0a=operator@example.invalid",
+  };
+  assert.match(createProductionEnvironment(values), /CF_ACCESS_TEAM="example-team"/);
+  for (const key of ["CF_ACCESS_TEAM", "CF_ACCESS_AUD", "CF_ACCESS_OPERATORS"]) {
+    assert.throws(
+      () => createProductionEnvironment({ ...values, [key]: "" }),
+      /Incomplete Cloudflare Access/,
+    );
+  }
+});
+
 function composeEnvironment(candidate) {
   // Shell variables override --env-file, even when empty. CI deliberately sets
   // DATABASE_URL='' for its isolated database; do not let that or local secrets
