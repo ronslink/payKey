@@ -52,7 +52,7 @@ export class AuthController {
 
   @Post('login')
   @Throttle({
-    short: { limit: 3, ttl: 1000 },
+    short: { limit: 6, ttl: 1000 },
     medium: { limit: 12, ttl: 60000 },
   })
   @UsePipes(new ValidationPipe({ whitelist: true }))

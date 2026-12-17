@@ -218,6 +218,7 @@ describe('Onboarding E2E', () => {
         .post('/auth/login')
         .send({ email: userData.email, password: userData.password });
 
+      expect([200, 201]).toContain(loginRes.status);
       const authToken = loginRes.body.access_token;
 
       // Update only partial info (not all required fields)
