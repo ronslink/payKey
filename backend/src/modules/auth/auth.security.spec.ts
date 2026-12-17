@@ -1,3 +1,4 @@
+import type { AdminSessions } from './admin-sessions.service';
 import { ValidationPipe } from '@nestjs/common';
 import { PIPES_METADATA } from '@nestjs/common/constants';
 import { ConfigService } from '@nestjs/config';
@@ -63,7 +64,12 @@ describe('Public authentication security', () => {
       {} as IntaSendService,
     );
     const jwt = new JwtService({ secret: 'unit-test-only-signing-secret' });
-    const auth = new AuthService(users, jwt, new ConfigService());
+    const auth = new AuthService(
+      users,
+      jwt,
+      new ConfigService(),
+      {} as AdminSessions,
+    );
     const response = await auth.register({
       ...registration,
       role: UserRole.SUPER_ADMIN,
@@ -111,6 +117,7 @@ describe('Public authentication security', () => {
         users as unknown as UsersService,
         new JwtService({ secret: 'unit-test-only-signing-secret' }),
         { get: (key: string) => values[key] } as ConfigService,
+        {} as AdminSessions,
       ),
     };
   };

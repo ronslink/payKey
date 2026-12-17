@@ -9,29 +9,40 @@ on:
       - '.github/workflows/deploy-admin.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: paykey-admin-release
+  cancel-in-progress: false
+
 jobs:
   # 1. Build and Push Admin Dashboard Image (Docker Hub)
   build-push:
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     name: Build & Push Admin Dashboard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Build and push
-        uses: docker/build-push-action@v5
+        id: build
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
         with:
           context: ./admin
           push: true
-          tags: ${{ secrets.DOCKER_USERNAME }}/paykey-admin:latest
+          tags: ${{ secrets.DOCKER_USERNAME }}/paykey-admin:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -45,38 +56,49 @@ jobs:
 
     steps:
       - name: Deploy to DigitalOcean
-        uses: appleboy/ssh-action@v1.0.0
+        uses: appleboy/ssh-action@55dabf81b49d4120609345970c91507e2d734799
         env:
+          ADMIN_IMAGE: ${{ secrets.DOCKER_USERNAME }}/paykey-admin@${{ needs.build-push.outputs.digest }}
+          RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
         with:
           host: ${{ secrets.DO_HOST }}
           username: ${{ secrets.DO_USERNAME }}
           key: ${{ secrets.DO_SSH_KEY }}
-          envs: DOCKER_USERNAME,DOCKER_PASSWORD
+          envs: DOCKER_USERNAME,DOCKER_PASSWORD,ADMIN_IMAGE,RUN_TAG
           timeout: 20m
           script: |
-            set -e
-            cd /opt/paykey
-
-            echo "🔐 Logging in to Docker Hub..."
-            echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
-
-            echo "📥 Updating codebase..."
-            git fetch origin main
-            git reset --hard origin/main
-
-            echo "📦 Pulling and deploying admin dashboard..."
-            docker compose --env-file .env -f deploy/docker-compose.admin.yml pull admin
-            docker compose --env-file .env -f deploy/docker-compose.admin.yml up -d --force-recreate admin
-
-            echo "🧹 Cleaning up old images..."
-            docker image prune -f
-
-            echo "📊 Checking container status..."
-            docker ps -a --filter name=paykey_admin_prod
-
-            echo "📜 Recent Logs:"
-            docker logs --tail 30 paykey_admin_prod
-
-            echo "✅ Admin Dashboard Deployment Complete!"
+            set -eu
+            test "$(hostname)" = paykey-prod
+            test -n "$RUN_TAG"
+            case "$ADMIN_IMAGE" in */paykey-admin@sha256:*) ;; *) exit 1 ;; esac
+            printf '%s' "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+            unset DOCKER_PASSWORD
+            docker pull "$ADMIN_IMAGE"
+            docker run --rm --network none "$ADMIN_IMAGE" nginx -t
+            old="paykey_admin_rollback_$RUN_TAG"
+            docker inspect -f '{{.State.Running}}' paykey_admin_prod | grep -qx true
+            docker update --restart=no paykey_admin_prod >/dev/null
+            docker rename paykey_admin_prod "$old"
+            rollback_admin() {
+              trap - EXIT
+              if [ "$(docker inspect -f '{{index .Config.Labels "paykey.release"}}' paykey_admin_prod 2>/dev/null || true)" = "$RUN_TAG" ]; then
+                docker update --restart=no paykey_admin_prod >/dev/null
+                docker stop paykey_admin_prod >/dev/null
+                docker rename paykey_admin_prod "paykey_admin_failed_$RUN_TAG"
+              fi
+              docker rename "$old" paykey_admin_prod
+              docker update --restart=always paykey_admin_prod >/dev/null
+              docker start paykey_admin_prod >/dev/null
+              exit 1
+            }
+            trap rollback_admin EXIT
+            docker stop "$old" >/dev/null
+            docker run -d --name paykey_admin_prod --restart always --label "paykey.release=$RUN_TAG" \
+              -p 127.0.0.1:1971:80 --network paykey-network-prod \
+              --health-cmd 'wget -q --spider http://127.0.0.1/' --health-interval 30s \
+              --health-timeout 10s --health-retries 3 --health-start-period 10s "$ADMIN_IMAGE"
+            curl --retry 5 --retry-connrefused --retry-delay 1 -fsS --max-time 4 http://127.0.0.1:1971/login -o /dev/null
+            trap - EXIT
+            echo "Admin dashboard ready. Prior image and container retained."

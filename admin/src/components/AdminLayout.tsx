@@ -15,7 +15,6 @@ import {
     SettingOutlined,
     HistoryOutlined,
     NotificationOutlined,
-    ContainerOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useQuery } from '@tanstack/react-query';
@@ -58,7 +57,7 @@ export default function AdminLayout() {
         if (location.pathname === '/') return '/';
         const match = [
             '/infra', '/users', '/workers', '/transactions', '/payroll',
-            '/plans', '/tax-configs', '/support', '/settings', '/logs', '/audit-logs', '/notifications',
+            '/plans', '/tax-configs', '/support', '/settings', '/audit-logs', '/notifications',
         ].find(k => location.pathname.startsWith(k));
         return match || '/';
     })();
@@ -130,11 +129,6 @@ export default function AdminLayout() {
             key: '/settings',
             icon: <SettingOutlined />,
             label: 'System Settings',
-        },
-        {
-            key: '/logs',
-            icon: <ContainerOutlined />,
-            label: 'Logs',
         },
         {
             key: '/audit-logs',
@@ -246,7 +240,13 @@ export default function AdminLayout() {
                                     icon: <LogoutOutlined />,
                                     label: 'Sign out',
                                     danger: true,
-                                    onClick: () => { logout(); window.location.href = '/login'; },
+                                    onClick: async () => {
+                                        const revoked = await logout();
+                                        if (!revoked) {
+                                            window.alert('Signed out on this device. Server sign-out could not be confirmed. Signing in again replaces the previous session.');
+                                        }
+                                        window.location.replace('/login');
+                                    },
                                 },
                             ],
                         }}

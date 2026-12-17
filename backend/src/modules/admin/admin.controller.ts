@@ -1,14 +1,12 @@
 import {
   Controller,
   Get,
-  Post,
   Patch,
   Body,
   Req,
   Query,
   Param,
   UseGuards,
-  Logger,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/guards/admin.guard';
@@ -20,8 +18,6 @@ import { AdminService } from './admin.service';
 @Controller('api/admin')
 @UseGuards(JwtAuthGuard, AdminGuard, RolesGuard)
 export class AdminController {
-  private readonly logger = new Logger(AdminController.name);
-
   constructor(private readonly adminService: AdminService) {}
 
   // ─── Analytics ──────────────────────────────────────────────────────────────
@@ -142,32 +138,5 @@ export class AdminController {
   @Get('payroll/records/:payPeriodId')
   async getPayrollRecords(@Param('payPeriodId') payPeriodId: string) {
     return this.adminService.getPayrollRecords(payPeriodId);
-  }
-
-  // ─── Container Logs ─────────────────────────────────────────────────
-
-  @Get('containers/logs')
-  async getContainerLogs(
-    @Query('container') container?: string,
-    @Query('lines') lines = '100',
-  ) {
-    return this.adminService.getContainerLogs(container, parseInt(lines));
-  }
-
-  @Get('containers')
-  async getContainers() {
-    return this.adminService.getContainers();
-  }
-
-  @Post('containers/:name/restart')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
-  async restartContainer(@Param('name') name: string) {
-    return this.adminService.restartContainer(name);
-  }
-
-  @Post('containers/:name/stop')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
-  async stopContainer(@Param('name') name: string) {
-    return this.adminService.stopContainer(name);
   }
 }

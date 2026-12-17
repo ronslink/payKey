@@ -27,7 +27,7 @@ if ! docker network inspect paykey-network-prod >/dev/null 2>&1; then
   docker network create paykey-network-prod >/dev/null
 fi
 "${backend[@]}" pull backend
-"${infra[@]}" pull redis docker-proxy
+"${infra[@]}" pull redis
 
 # The image runs as node (uid/gid 1000). Prepare only its dedicated data paths;
 # do not change the live container, source uploads, or retained rollback copies.
@@ -57,7 +57,6 @@ has_uploads=false
 has_exports=false
 backend_was_running=false
 redis_was_running=false
-proxy_was_running=false
 rollback_needed=false
 environment_promoted=false
 if [[ -f /opt/paykey/.env ]]; then
@@ -86,10 +85,6 @@ export REDIS_DATA_VOLUME
 # Persist the discovered volume name so later operations cannot silently select
 # an empty volume under a different Compose project name.
 printf "REDIS_DATA_VOLUME='%s'\n" "$REDIS_DATA_VOLUME" >> "$candidate"
-if docker container inspect paykey_docker_proxy_prod >/dev/null 2>&1; then
-  [[ $(docker inspect --format '{{.State.Running}}' paykey_docker_proxy_prod) == true ]] || { echo 'Existing Docker socket proxy is stopped; recover it before releasing'; exit 1; }
-  proxy_was_running=true
-fi
 "${infra[@]}" config --quiet
 
 remove_new_container() {
@@ -104,16 +99,13 @@ rollback() {
   trap - ERR INT TERM
   set +e
   if [[ "$rollback_needed" == true ]]; then
-    echo 'Release failed. Restoring retained application/Redis/proxy containers; database migrations are not automatically reversed.'
+    echo 'Release failed. Restoring retained application/Redis containers; database migrations are not automatically reversed.'
     remove_new_container paykey_backend_prod
     remove_new_container paykey_redis_prod
-    remove_new_container paykey_docker_proxy_prod
     if [[ -n "$old_redis" ]]; then docker rename "$old_redis" paykey_redis_prod; fi
-    if [[ "$redis_was_running" == true ]]; then docker start paykey_redis_prod >/dev/null; fi
-    if [[ -n "$old_proxy" ]]; then docker rename "$old_proxy" paykey_docker_proxy_prod; fi
-    if [[ "$proxy_was_running" == true ]]; then docker start paykey_docker_proxy_prod >/dev/null; fi
+    if [[ "$redis_was_running" == true ]]; then docker update --restart=always paykey_redis_prod >/dev/null; docker start paykey_redis_prod >/dev/null; fi
     if [[ -n "$old_backend" ]]; then docker rename "$old_backend" paykey_backend_prod; fi
-    if [[ "$backend_was_running" == true ]]; then docker start paykey_backend_prod >/dev/null; fi
+    if [[ "$backend_was_running" == true ]]; then docker update --restart=always paykey_backend_prod >/dev/null; docker start paykey_backend_prod >/dev/null; fi
     if [[ "$environment_promoted" == true ]]; then
       if [[ -f "$release_dir/previous.env" ]]; then
         cp "$release_dir/previous.env" /opt/paykey/.env
@@ -127,6 +119,9 @@ rollback() {
 }
 trap rollback ERR INT TERM
 
+# Do not race a liveness recovery while replacing the active backend.
+exec 9>/run/paykey-backend-maintenance.lock
+flock -w 60 9
 rollback_needed=true
 if [[ "$backend_was_running" == true ]]; then
   # Stop writers before copying. Failure here leaves the old container intact
@@ -179,19 +174,23 @@ NODE
 if [[ "$backend_was_running" == true ]]; then
   old_backend="paykey_backend_rollback_${release_id}"
   docker rename paykey_backend_prod "$old_backend"
+  docker update --restart=no "$old_backend" >/dev/null
 fi
 if [[ "$redis_was_running" == true ]]; then
   docker stop --time 30 paykey_redis_prod >/dev/null
   old_redis="paykey_redis_rollback_${release_id}"
   docker rename paykey_redis_prod "$old_redis"
+  docker update --restart=no "$old_redis" >/dev/null
 fi
-if [[ "$proxy_was_running" == true ]]; then
+# Retain the old proxy for evidence but never restart it, including on rollback.
+if docker container inspect paykey_docker_proxy_prod >/dev/null 2>&1; then
+  docker update --restart=no paykey_docker_proxy_prod >/dev/null
   docker stop --time 10 paykey_docker_proxy_prod >/dev/null
   old_proxy="paykey_docker_proxy_rollback_${release_id}"
   docker rename paykey_docker_proxy_prod "$old_proxy"
 fi
 
-"${infra[@]}" up -d --wait --wait-timeout 90 redis docker-proxy
+"${infra[@]}" up -d --wait --wait-timeout 90 redis
 # Schema changes are deliberately outside this application release. The
 # read-only preflight already required the complete migration ledger to match.
 "${backend[@]}" up -d --wait --wait-timeout 120 backend
@@ -206,4 +205,10 @@ environment_promoted=true
 ln -sfn "$release_dir" /opt/paykey/current-release
 rollback_needed=false
 trap - ERR INT TERM
+# Activate the tested host monitor only after the backend passes readiness.
+# An installation error must not roll back an otherwise successful release.
+bash -n "$release_dir/deploy/check-backend-liveness.sh"
+install -o root -g root -m 0700 "$release_dir/deploy/check-backend-liveness.sh" /usr/local/sbin/paykey-check-live
+printf '%s\n' '* * * * * root /usr/local/sbin/paykey-check-live 2>&1 | /usr/bin/logger -t paykey-liveness' > "$release_dir/paykey-liveness.cron"
+install -o root -g root -m 0644 "$release_dir/paykey-liveness.cron" /etc/cron.d/paykey-liveness
 echo "Release ${release_id} is ready. Previous containers, images, environment and upload snapshot were retained."

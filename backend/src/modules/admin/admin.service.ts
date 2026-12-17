@@ -1,10 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  Inject,
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable, Logger, Inject, NotFoundException } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -14,7 +8,6 @@ import * as os from 'os';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { ConfigService } from '@nestjs/config';
-import Dockerode from 'dockerode';
 
 import { User } from '../users/entities/user.entity';
 import { Worker } from '../workers/entities/worker.entity';
@@ -31,66 +24,6 @@ import { AdminAuditLog } from './entities/audit-log.entity';
 import { ExchangeRateService } from '../payments/exchange-rate.service';
 
 const execAsync = promisify(exec);
-
-/**
- * Docker access for the admin container and log views.
- *
- * Production never mounts the Docker socket into the backend. A dedicated
- * docker-socket-proxy sidecar exposes the container endpoints read-only on the
- * internal network and the backend talks to that over TCP. The raw socket is
- * still supported for local development, where no proxy is configured.
- */
-function createDockerClient(): Dockerode {
-  const proxyUrl = process.env.DOCKER_PROXY_URL;
-  if (proxyUrl) {
-    try {
-      const url = new URL(proxyUrl);
-      return new Dockerode({
-        host: url.hostname,
-        port: Number(url.port || 2375),
-        protocol: url.protocol === 'https:' ? 'https' : 'http',
-      });
-    } catch {
-      // Unusable URL: fall through to the socket path below.
-    }
-  }
-
-  return new Dockerode({
-    socketPath: process.env.DOCKER_SOCKET_PATH || '/var/run/docker.sock',
-  });
-}
-
-const docker = createDockerClient();
-
-/**
- * Container logs come back as a multiplexed stream: each frame is prefixed with
- * an 8 byte header (stream type, three padding bytes, big-endian payload
- * length). Containers created with a TTY send plain text instead, so the header
- * is stripped only while the buffer actually starts with one.
- */
-function decodeDockerLogs(buffer: Buffer): string {
-  const frames: string[] = [];
-  let offset = 0;
-
-  while (offset + 8 <= buffer.length) {
-    const isFrameHeader =
-      buffer[offset] <= 2 &&
-      buffer[offset + 1] === 0 &&
-      buffer[offset + 2] === 0 &&
-      buffer[offset + 3] === 0;
-    if (!isFrameHeader) break;
-
-    const size = buffer.readUInt32BE(offset + 4);
-    const start = offset + 8;
-    const end = start + size;
-    if (end > buffer.length) break;
-
-    frames.push(buffer.subarray(start, end).toString('utf8'));
-    offset = end;
-  }
-
-  return frames.length > 0 ? frames.join('') : buffer.toString('utf8');
-}
 
 @Injectable()
 export class AdminService {
@@ -504,7 +437,6 @@ export class AdminService {
     ]);
 
     const redisInfo = await this.getRedisInfo();
-    const dockerInfo = await this.getDockerInfo();
     const serverInfo = this.getServerInfo();
 
     return {
@@ -512,7 +444,6 @@ export class AdminService {
       disk: diskInfo,
       memory: memInfo,
       redis: redisInfo,
-      docker: dockerInfo,
       server: serverInfo,
       timestamp: new Date().toISOString(),
     };
@@ -597,15 +528,26 @@ export class AdminService {
   }
 
   private async getRedisInfo() {
+    let tempClient: Redis | undefined;
     try {
       // Use raw Redis connection from datasource config
       const host = this.configService.get('REDIS_HOST', 'localhost');
       const port = parseInt(this.configService.get('REDIS_PORT', '6379'));
       const password = this.configService.get('REDIS_PASSWORD');
-      const tempClient = new Redis({ host, port, password, lazyConnect: true });
+      tempClient = new Redis({
+        host,
+        port,
+        password,
+        lazyConnect: true,
+        connectTimeout: 2500,
+        commandTimeout: 2500,
+        enableOfflineQueue: false,
+        maxRetriesPerRequest: 0,
+        retryStrategy: () => null,
+      });
+      tempClient.on('error', () => {});
       await tempClient.connect();
       const info = await tempClient.info('all');
-      await tempClient.quit();
 
       const parse = (key: string): string => {
         const match = info.match(new RegExp(`${key}:(.*?)\\r\\n`));
@@ -620,61 +562,10 @@ export class AdminService {
         uptimeSeconds: parseInt(parse('uptime_in_seconds') || '0'),
         totalCommandsProcessed: parse('total_commands_processed'),
       };
-    } catch (error) {
-      return { status: 'unhealthy', error: error.message };
-    }
-  }
-
-  private async getDockerInfo() {
-    try {
-      const containers = await docker.listContainers({ all: true });
-
-      // Get detailed stats for each container
-      const containerList = await Promise.all(
-        containers.map(async (c) => {
-          let cpu = 0;
-          let memory = 0;
-
-          if (c.State === 'running') {
-            try {
-              const stats = await docker
-                .getContainer(c.Id)
-                .stats({ stream: false });
-              const cpuDelta =
-                stats.cpu_stats.cpu_usage.total_usage -
-                stats.precpu_stats.cpu_usage.total_usage;
-              const systemDelta =
-                stats.cpu_stats.system_cpu_usage -
-                stats.precpu_stats.system_cpu_usage;
-              const cpuCount = stats.cpu_stats.online_cpus || 1;
-              cpu =
-                systemDelta > 0
-                  ? Math.round((cpuDelta / systemDelta) * cpuCount * 100)
-                  : 0;
-
-              const memUsage = stats.memory_stats.usage || 0;
-              const memLimit = stats.memory_stats.limit || 1;
-              memory = Math.round((memUsage / memLimit) * 100);
-            } catch (e) {
-              // Ignore stats errors
-            }
-          }
-
-          return {
-            name: c.Names[0]?.replace(/^\//, ''),
-            status: c.Status,
-            image: c.Image,
-            healthy: c.State === 'running',
-            cpu,
-            memory,
-          };
-        }),
-      );
-
-      return { status: 'ok', containers: containerList };
-    } catch (error: any) {
-      this.logger.warn(`Failed to access Docker daemon: ${error.message}`);
-      return { status: 'unavailable', containers: [] };
+    } catch {
+      return { status: 'unhealthy' };
+    } finally {
+      tempClient?.disconnect();
     }
   }
 
@@ -688,195 +579,6 @@ export class AdminService {
       loadAvg: loadAvg.map((l) => Math.round(l * 100) / 100),
       cpuCount: os.cpus().length,
     };
-  }
-
-  // ─── Container Logs ─────────────────────────────────────────────────
-
-  async getContainers() {
-    try {
-      const containers = await docker.listContainers({ all: true });
-
-      const data = containers.map((c) => ({
-        name: c.Names[0]?.replace(/^\//, ''),
-        status: c.Status,
-        image: c.Image,
-        healthy: c.State === 'running',
-      }));
-
-      return { data };
-    } catch (error: any) {
-      return { data: [], error: error.message };
-    }
-  }
-
-  /**
-   * Container control needs write access to the Docker API. Production grants
-   * the backend read-only access through docker-socket-proxy, which answers
-   * 403, so say that plainly instead of surfacing the proxy's HTML body.
-   */
-  private containerControlFailure(
-    action: 'restart' | 'stop',
-    name: string,
-    cause: unknown,
-  ): never {
-    const error = cause as { statusCode?: number; message?: string };
-    const message =
-      typeof error.message === 'string' ? error.message : 'unknown error';
-    this.logger.error(`Failed to ${action} container ${name}: ${message}`);
-
-    if (error.statusCode === 403 || /403|forbidden/i.test(message)) {
-      throw new ServiceUnavailableException(
-        `Container ${action} is disabled: this deployment gives the backend read-only Docker access, so containers cannot be ${action}ed from the admin dashboard.`,
-      );
-    }
-    throw new ServiceUnavailableException(
-      `Failed to ${action} container ${name}: ${message}`,
-    );
-  }
-
-  async restartContainer(name: string) {
-    try {
-      const container = docker.getContainer(name);
-      await container.restart();
-      this.logger.log(`Container ${name} restarted by admin`);
-      return { success: true, message: `Container ${name} restarted` };
-    } catch (error) {
-      this.containerControlFailure('restart', name, error);
-    }
-  }
-
-  async stopContainer(name: string) {
-    try {
-      const container = docker.getContainer(name);
-      await container.stop();
-      this.logger.log(`Container ${name} stopped by admin`);
-      return { success: true, message: `Container ${name} stopped` };
-    } catch (error) {
-      this.containerControlFailure('stop', name, error);
-    }
-  }
-
-  async getContainerLogs(container?: string, lines = 100) {
-    try {
-      const safeLines = Math.min(lines, 1000);
-      let logs: string;
-
-      if (container) {
-        // Get logs for specific container using dockerode
-        const containerObj = docker.getContainer(container);
-        const logStream = await containerObj.logs({
-          stdout: true,
-          stderr: true,
-          tail: safeLines,
-          timestamps: true,
-        });
-        // Convert buffer to string
-        logs = decodeDockerLogs(logStream);
-      } else {
-        // Get logs from all running containers
-        const containers = await docker.listContainers({ all: false });
-        const logParts: string[] = [];
-
-        for (const c of containers.slice(0, 5)) {
-          const containerObj = docker.getContainer(c.Id);
-          try {
-            const logStream = await containerObj.logs({
-              stdout: true,
-              stderr: true,
-              tail: Math.floor(safeLines / 5),
-              timestamps: true,
-            });
-            logParts.push(
-              `[${c.Names[0]?.replace(/^\//, '')}]\n${decodeDockerLogs(logStream)}`,
-            );
-          } catch (e) {
-            // Skip containers that can't be accessed
-          }
-        }
-        logs = logParts.join('\n');
-      }
-
-      // Parse logs - each line: timestamp level message
-      const logLines = logs
-        .split('\n')
-        .filter((line) => line.trim())
-        .slice(-safeLines)
-        .reverse()
-        .map((line) => {
-          // Try to parse structured log (JSON)
-          try {
-            const parsed = JSON.parse(line);
-            return {
-              timestamp:
-                parsed.timestamp ||
-                parsed.time ||
-                parsed.ts ||
-                new Date().toISOString(),
-              level: parsed.level || parsed.severity || 'LOG',
-              message: parsed.message || parsed.msg || line,
-              raw: line,
-            };
-          } catch {
-            // Plain text log - try to detect level
-            const upperLine = line.toUpperCase();
-            let level = 'LOG';
-
-            // TypeORM query logs should be INFO, not ERROR
-            if (upperLine.startsWith('QUERY:')) {
-              level = 'INFO';
-            } else if (
-              upperLine.includes('[ERROR]') ||
-              upperLine.includes(' ERROR ') ||
-              upperLine.match(/^(ERROR|ERR)\s/)
-            ) {
-              // Only mark as ERROR if it looks like an actual error log
-              level = 'ERROR';
-            } else if (
-              upperLine.includes('[WARN]') ||
-              upperLine.includes(' WARN ')
-            ) {
-              level = 'WARN';
-            } else if (
-              upperLine.includes('[DEBUG]') ||
-              upperLine.includes(' DEBUG ')
-            ) {
-              level = 'DEBUG';
-            } else if (
-              upperLine.includes('[INFO]') ||
-              upperLine.includes(' INFO ')
-            ) {
-              level = 'INFO';
-            }
-
-            // Try to extract timestamp
-            const timestampMatch = line.match(
-              /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})/,
-            );
-
-            return {
-              timestamp: timestampMatch
-                ? timestampMatch[1]
-                : new Date().toISOString(),
-              level,
-              message: line,
-              raw: line,
-            };
-          }
-        });
-
-      return {
-        data: logLines,
-        container: container || 'all',
-        lines: safeLines,
-        total: logLines.length,
-      };
-    } catch (error) {
-      return {
-        data: [],
-        error: error.message,
-        container: container || 'all',
-      };
-    }
   }
 
   // ─── Users ──────────────────────────────────────────────────────────────────

@@ -1,3 +1,4 @@
+import { AdminSessions } from '../auth/admin-sessions.service';
 import { INestApplication, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -78,6 +79,7 @@ describe('private file access', () => {
       controllers: [WorkerDocumentsController, GovSubmissionsController],
       providers: [
         JwtStrategy,
+        { provide: AdminSessions, useValue: {} },
         {
           provide: ConfigService,
           useValue: {

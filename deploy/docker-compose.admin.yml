@@ -3,11 +3,11 @@
 
 services:
   admin:
-    image: rondockerlink/paykey-admin:latest
+    image: ${ADMIN_IMAGE:?Use the tested admin image digest}
     container_name: paykey_admin_prod
     restart: always
     ports:
-      - "1971:80"
+      - "127.0.0.1:1971:80"
     environment:
       - VITE_API_URL=http://paykey_backend_prod:3000
     networks:

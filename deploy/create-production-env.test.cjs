@@ -154,9 +154,15 @@ test("production Compose models require immutable image/password and isolate hos
       );
       assert.equal(result.status, 0, `${filename} must parse`);
       const model = JSON.parse(result.stdout);
+      assert.equal(model.services["docker-proxy"], undefined);
+      for (const service of Object.values(model.services)) {
+        assert.ok(!(service.volumes || []).some(v => v.source === "/var/run/docker.sock"));
+      }
       if (model.services.backend) {
         const backend = model.services.backend;
         assert.equal(backend.image, fixture.BACKEND_IMAGE);
+        assert.equal(backend.init, true);
+        assert.equal(backend.environment.DOCKER_PROXY_URL, undefined);
         assert.equal(
           backend.environment.STRIPE_PUBLISHABLE_KEY,
           fixture.STRIPE_PUBLISHABLE_KEY,
@@ -182,28 +188,6 @@ test("production Compose models require immutable image/password and isolate hos
         assert.equal(
           model.services.redis.environment.REDIS_PASSWORD,
           fixture.REDIS_PASSWORD,
-        );
-        // The backend reads container logs through this proxy, so it must stay
-        // read-only, keep the socket out of the backend, and never expose the
-        // control endpoints that would hand out root on the host.
-        const proxy = model.services["docker-proxy"];
-        assert.ok(proxy, "the read-only Docker socket proxy must be modelled");
-        assert.equal(proxy.environment.CONTAINERS, "1");
-        assert.equal(proxy.environment.POST, "0");
-        assert.equal(proxy.environment.EXEC, "0");
-        assert.ok(
-          proxy.volumes.some(
-            (volume) =>
-              volume.source === "/var/run/docker.sock" && volume.read_only,
-          ),
-          "only the proxy may mount the Docker socket, and read-only",
-        );
-        assert.ok(
-          !model.services.backend ||
-            !model.services.backend.volumes.some(
-              (volume) => volume.source === "/var/run/docker.sock",
-            ),
-          "the backend must never mount the Docker socket",
         );
       }
     }

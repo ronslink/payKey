@@ -1,9 +1,15 @@
 import {
   Injectable,
+  Logger,
   ConflictException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import {
+  AdminSessions,
+  ADMIN_TTL_SECONDS,
+  isAdminRole,
+} from './admin-sessions.service';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { CreateUserDto } from '../users/dto/create-user.dto';
@@ -26,33 +32,39 @@ import { SocialLoginDto, SocialProvider } from './dto/social-login.dto';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   constructor(
     private usersService: UsersService,
     private jwtService: JwtService,
     private configService: ConfigService,
+    private readonly sessions: AdminSessions,
   ) {}
 
-  async validateUser(
-    email: string,
-    password: string,
-  ): Promise<Omit<User, 'passwordHash'> | null> {
+  async loginWithPassword(email: string, password: string) {
     const user = await this.usersService.findOneByEmail(email);
     if (
-      user &&
-      user.passwordHash &&
-      (await bcrypt.compare(password, user.passwordHash))
+      !user?.passwordHash ||
+      !(await bcrypt.compare(password, user.passwordHash))
     ) {
-      const { passwordHash: _hash, ...result } = user;
-      console.debug(
-        'Login validated for user:',
-        _hash ? user.email : 'unknown',
-      );
-      return result as Omit<User, 'passwordHash'>;
+      this.logger.warn('Password login rejected');
+      throw new UnauthorizedException('Invalid credentials');
     }
-    return null;
+    if (!isAdminRole(user.role)) return this.login(user);
+    const id = await this.sessions.issue(user);
+    this.logger.log({ event: 'admin_login', userId: user.id });
+    return this.login(user, id);
   }
 
-  login(user: Omit<User, 'passwordHash'>) {
+  async logoutAdmin(userId: string, id: string) {
+    await this.sessions.revoke(userId, id);
+    this.logger.log({ event: 'admin_logout', userId });
+    return { success: true };
+  }
+
+  private login(user: User, adminSessionId?: string) {
+    if (isAdminRole(user.role) && !adminSessionId) {
+      throw new UnauthorizedException('Admin password sign-in required');
+    }
     const payload: JwtPayload = {
       email: user.email,
       sub: user.id,
@@ -63,7 +75,12 @@ export class AuthService {
       workerId: user.linkedWorkerId, // This comes from the User entity for workers
     };
     return {
-      access_token: this.jwtService.sign(payload),
+      access_token: adminSessionId
+        ? this.jwtService.sign(payload, {
+            jwtid: adminSessionId,
+            expiresIn: ADMIN_TTL_SECONDS,
+          })
+        : this.jwtService.sign(payload),
       user: {
         id: user.id,
         email: user.email,

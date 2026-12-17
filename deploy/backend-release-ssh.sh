@@ -39,13 +39,14 @@ destination="/opt/paykey/releases/$RELEASE_ID"
 
 if [[ "$mode" == upload ]]; then
   source_directory="${GITHUB_WORKSPACE:?}/release"
-  for filename in .env.candidate deploy/deploy-backend.sh deploy/docker-compose.backend.yml deploy/docker-compose.infra.yml; do
+  for filename in .env.candidate deploy/deploy-backend.sh deploy/check-backend-liveness.sh deploy/docker-compose.backend.yml deploy/docker-compose.infra.yml; do
     [[ -s "$source_directory/$filename" && -f "$source_directory/$filename" && ! -L "$source_directory/$filename" ]] || { echo 'A regular staged release file is missing'; exit 1; }
   done
   [[ $(stat -c %a "$source_directory/.env.candidate") == 600 ]] || { echo 'Candidate configuration must remain private'; exit 1; }
   ssh -n "${ssh_options[@]}" "$target" "set -eu; umask 077; test ! -L /opt/paykey/releases; test ! -L '$destination'; test ! -L '$destination/deploy'; install -d -m 700 '$destination/deploy'; test ! -e '$destination/.env.candidate'; test ! -L '$destination/.env.candidate'"
   scp -p "${ssh_options[@]}" "$source_directory/.env.candidate" "$target:$destination/.env.candidate"
   scp -p "${ssh_options[@]}" \
+    "$source_directory/deploy/check-backend-liveness.sh" \
     "$source_directory/deploy/deploy-backend.sh" \
     "$source_directory/deploy/docker-compose.backend.yml" \
     "$source_directory/deploy/docker-compose.infra.yml" \

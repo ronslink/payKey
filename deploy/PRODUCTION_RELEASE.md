@@ -134,7 +134,7 @@ Failure to copy aborts replacement. New private/public storage is persisted at
 named volume is discovered and reused, including when the Redis password is
 changed. No volume, old container or rollback image is pruned.
 
-The script then starts Redis, the read-only Docker socket proxy and the new
+The script then starts Redis and the new
 backend, requires PostgreSQL/Redis readiness at `/health/ready`, and verifies the
 migration ledger again through the read-only audit. It never runs migration SQL.
 Only after success does it promote `.env.candidate` to `/opt/paykey/.env` and
@@ -143,16 +143,15 @@ because SQL output may contain sensitive values. Never print `.env`,
 `docker inspect` environment contents, or unrestricted `docker compose config` in
 CI logs.
 
-The `docker-proxy` service (`tecnativa/docker-socket-proxy`) is the only
-container that mounts `/var/run/docker.sock`, and it mounts it read-only. It
-publishes just the container endpoints, with `POST` and `EXEC` disabled, so the
-admin log viewer works while the backend keeps no ability to control, create or
-exec into containers. The backend reaches it through `DOCKER_PROXY_URL`.
+Only the host operator can inspect container logs. The backend has no
+Docker access. During the first upgrade, the script disables automatic
+restarts on the previous proxy, stops it and retains it for evidence.
+Keep container routes blocked at ingress through any rollback.
 
 ## Rollback and verification
 
 On a replacement failure the script removes only containers bearing the current
-release's Compose project label and restarts retained backend/Redis/proxy
+release's Compose project label and restarts retained backend/Redis
 containers. It **does not reverse database migrations**. If a separate SQL
 operation is introduced, review backward compatibility and rehearse recovery
 before that operation; the current application release requires no SQL.
@@ -178,3 +177,39 @@ isolation, private download ownership, notification delivery, and the actual
 signed mobile binaries. Controlled provider funding/payout acceptance and store
 publication still require their own checks. Local tests are not proof that the
 live provider accounts, backup policy or running database target are correct.
+
+## Privileged access and recovery
+
+Deploy the backend and admin UI together. The release rejects older privileged
+JWTs on first use. Admin, super-admin and viewer accounts use a single Redis
+session per account with a 30-minute absolute lifetime. A new sign-in replaces
+the prior session. Logout, a changed password, a missing session or a changed
+role prevent further use. Redis and PostgreSQL are required for privileged
+authorization. Ordinary user and worker sessions keep their existing behavior.
+
+Keep the container route block on both hostnames, including the public API.
+Check the deployed virtual hosts for any other paths proxying to the same API.
+The checked-in admin Nginx file covers the admin host only. Check both the
+admin and API readiness endpoints after the switch. Confirm normal admin
+audit access, a rejected old admin token, successful sign-in with a new
+session and server-side sign-out in staging.
+
+### Host monitor
+
+The production Compose check waits for dependency readiness. After a successful
+release, the deployment installs `deploy/check-backend-liveness.sh` as a
+root-owned file on the Docker host. Cron runs it every minute and records
+findings under the `paykey-liveness` journal tag. The script needs Bash, flock,
+curl and the Docker CLI. Never run a writable checkout as root. The deploy
+script uses the same maintenance lock during replacement.
+
+Only an unhealthy backend with three further local HTTP timeouts is
+restarted. An HTTP response of any status, a changed container or an
+ongoing release prevents recovery. The watchdog allows one automatic
+attempt per container per host boot. Further failures require inspection.
+Run `bash deploy/check-backend-liveness.test.sh` for the six simulated
+scenarios. Rehearse in staging before enabling the timer. Verify that an
+unavailable database raises an alert without an application restart.
+
+Also monitor external availability, CPU saturation, out-of-memory exits,
+admin sign-ins, webhook failures and missed scheduled jobs off-host.

@@ -1,13 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import {
     Row, Col, Card, Tag, Typography, Alert, Progress, Button, Statistic,
-    Badge, Space, Empty, Descriptions, Skeleton
+    Badge, Space, Descriptions, Skeleton
 } from 'antd';
 import {
     DatabaseOutlined, HddOutlined, CloudServerOutlined, ThunderboltOutlined,
     CheckCircleOutlined, ExclamationCircleOutlined,
     ClockCircleOutlined, DashboardOutlined,
-    ContainerOutlined, ClusterOutlined
 } from '@ant-design/icons';
 import { useState } from 'react';
 import { adminAnalytics } from '../api/client';
@@ -27,7 +26,6 @@ interface InfraData {
     disk: any;
     memory: any;
     redis: any;
-    docker: any;
     timestamp: string;
     server?: {
         uptime: string;
@@ -128,52 +126,6 @@ function ResourceGauge({ percent, title, color }: { percent: number; title: stri
     );
 }
 
-// Compact container card
-function ContainerCard({ container }: { container: any }) {
-    const isHealthy = container.status === 'running' || container.healthy;
-    
-    return (
-        <Card
-            size="small"
-            style={{ 
-                borderRadius: 8,
-                border: isHealthy ? '1px solid #10b98130' : '1px solid #ef444430'
-            }}
-            bodyStyle={{ padding: 12 }}
-        >
-            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                <Space>
-                    <Badge status={isHealthy ? 'success' : 'error'} />
-                    <Text strong style={{ fontSize: 12 }}>{container.name}</Text>
-                </Space>
-                <Tag color={isHealthy ? 'green' : 'red'} style={{ margin: 0 }}>{container.status}</Tag>
-            </Space>
-            <div style={{ marginTop: 8 }}>
-                <Row gutter={8}>
-                    <Col span={12}>
-                        <Text type="secondary" style={{ fontSize: 9 }}>CPU</Text>
-                        <Progress 
-                            percent={container.cpu || 0} 
-                            size="small" 
-                            showInfo={false}
-                            strokeColor={container.cpu > 80 ? '#ef4444' : '#3b82f6'}
-                        />
-                    </Col>
-                    <Col span={12}>
-                        <Text type="secondary" style={{ fontSize: 9 }}>MEM</Text>
-                        <Progress 
-                            percent={container.memory || 0} 
-                            size="small" 
-                            showInfo={false}
-                            strokeColor={container.memory > 80 ? '#ef4444' : '#8b5cf6'}
-                        />
-                    </Col>
-                </Row>
-            </div>
-        </Card>
-    );
-}
-
 export default function InfraPage() {
     const [refreshing, setRefreshing] = useState(false);
 
@@ -211,7 +163,7 @@ export default function InfraPage() {
         );
     }
 
-    const { database, disk, memory, redis, docker } = data!;
+    const { database, disk, memory, redis } = data!;
 
     const tableSizeData = database?.topTables?.slice(0, 6).map((t: any) => ({
         name: t.table.length > 15 ? t.table.substring(0, 15) + '...' : t.table,
@@ -243,7 +195,6 @@ export default function InfraPage() {
                     <Text type="secondary" style={{ fontSize: 11 }}>Updated {lastUpdated}</Text>
                 </div>
                 <Space>
-                    <Tag color="blue"><ClusterOutlined /> {docker?.containers?.length || 0} Services</Tag>
                     <Tag color={database?.status === 'healthy' ? 'green' : 'red'}>{database?.status}</Tag>
                     <Button onClick={handleRefresh} loading={refreshing} size="small">Refresh</Button>
                 </Space>
@@ -339,7 +290,7 @@ export default function InfraPage() {
                 </Col>
 
                 {/* Redis */}
-                <Col xs={24} lg={12}>
+                <Col xs={24}>
                     <Card
                         title={<Space><CloudServerOutlined style={{ color: '#ec4899' }} /><span>Redis</span></Space>}
                         extra={<HealthBadge status={redis?.status} />}
@@ -359,26 +310,6 @@ export default function InfraPage() {
                     </Card>
                 </Col>
 
-                {/* Docker Containers */}
-                <Col xs={24} lg={12}>
-                    <Card
-                        title={<Space><ContainerOutlined style={{ color: '#10b981' }} /><span>Containers</span><Badge count={docker?.containers?.length || 0} /></Space>}
-                        size="small"
-                        className="infra-card"
-                    >
-                        {docker?.status === 'unavailable' ? (
-                            <Empty description="Docker not available" />
-                        ) : (
-                            <Row gutter={[8, 8]}>
-                                {docker?.containers?.slice(0, 4).map((c: any) => (
-                                    <Col xs={24} sm={12} key={c.name}>
-                                        <ContainerCard container={c} />
-                                    </Col>
-                                ))}
-                            </Row>
-                        )}
-                    </Card>
-                </Col>
             </Row>
 
             {/* Alerts */}

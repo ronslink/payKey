@@ -8,9 +8,13 @@ export const api = axios.create({
     headers: { 'Content-Type': 'application/json' },
 });
 
-// Attach token on every request
+// Discard persistent tokens created by older dashboard versions.
+localStorage.removeItem('admin_token');
+localStorage.removeItem('admin_user');
+
+// Keep the current login in this tab only.
 api.interceptors.request.use((config) => {
-    const token = localStorage.getItem('admin_token');
+    const token = sessionStorage.getItem('admin_token');
     if (token) config.headers.Authorization = `Bearer ${token}`;
     return config;
 });
@@ -19,9 +23,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
     (res) => res,
     (error) => {
-        if (error.response?.status === 401 || error.response?.status === 403) {
-            localStorage.removeItem('admin_token');
-            localStorage.removeItem('admin_user');
+        if (error.response?.status === 401 && error.config?.url !== '/api/auth/login') {
+            sessionStorage.removeItem('admin_token');
+            sessionStorage.removeItem('admin_user');
             window.location.href = '/login';
         }
         return Promise.reject(error);
@@ -30,6 +34,7 @@ api.interceptors.response.use(
 
 // ─── Auth ──────────────────────────────────────────────────────────────────
 export const adminAuth = {
+    logout: () => api.post('/api/auth/logout', {}, { timeout: 5000 }),
     login: (email: string, password: string) =>
         api.post('/api/auth/login', { email, password }).then(r => r.data),
 };
@@ -176,13 +181,6 @@ export const adminNotifications = {
         api.post('/api/admin/notifications/send', data).then(r => r.data),
 };
 
-// ─── Container Logs ────────────────────────────────────────────────────────
-export const adminLogs = {
-    list: (params?: { container?: string; lines?: number; page?: number; search?: string }) =>
-        api.get('/api/admin/containers/logs', { params }).then(r => r.data),
-    containers: () => api.get('/api/admin/containers').then(r => r.data),
-};
-
 // ─── Operations (Deletion, Queues, Cron) ────────────────────────────────────
 export const adminOperations = {
     // Deletion requests
@@ -206,10 +204,4 @@ export const adminOperations = {
     // Cron jobs
     listCronJobs: () =>
         api.get('/api/admin/operations/cron-jobs').then(r => r.data),
-
-    // Container operations
-    restartContainer: (name: string) =>
-        api.post(`/api/admin/containers/${name}/restart`).then(r => r.data),
-    stopContainer: (name: string) =>
-        api.post(`/api/admin/containers/${name}/stop`).then(r => r.data),
 };

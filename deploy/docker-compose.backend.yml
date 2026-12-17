@@ -4,6 +4,7 @@ services:
     image: ${BACKEND_IMAGE:?An immutable backend image digest is required}
     container_name: paykey_backend_prod
     restart: always
+    init: true
     stop_grace_period: 30s
     ports:
       - '127.0.0.1:3000:3000'
@@ -16,8 +17,6 @@ services:
       REDIS_HOST: paykey_redis_prod
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-      # Read-only Docker API for the admin container/log views (docker-socket-proxy).
-      DOCKER_PROXY_URL: http://paykey_docker_proxy_prod:2375
       # Shifts left open longer than this are capped and flagged for review.
       TIME_TRACKING_MAX_SHIFT_HOURS: ${TIME_TRACKING_MAX_SHIFT_HOURS:-12}
       # Optional: enables what3words -> coordinates lookup for geofence setup.

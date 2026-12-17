@@ -1,3 +1,4 @@
+import type { AdminSessions } from './admin-sessions.service';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { getJwtOptions, getJwtSecret } from './jwt.config';
@@ -22,7 +23,9 @@ describe('JWT configuration', () => {
       process.env.NODE_ENV = 'production';
       const values = config({ JWT_SECRET: secret });
       expect(() => getJwtOptions(values)).toThrow('JWT_SECRET');
-      expect(() => new JwtStrategy(values)).toThrow('JWT_SECRET');
+      expect(() => new JwtStrategy(values, {} as AdminSessions)).toThrow(
+        'JWT_SECRET',
+      );
     },
   );
 
@@ -43,7 +46,7 @@ describe('JWT configuration', () => {
     expect(
       signer.verify(token, { secret: getJwtSecret(values) }),
     ).toMatchObject({ sub: 'test-user' });
-    expect(() => new JwtStrategy(values)).not.toThrow();
+    expect(() => new JwtStrategy(values, {} as AdminSessions)).not.toThrow();
   });
 
   it('permits a development-only fallback for local and test execution', () => {

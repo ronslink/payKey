@@ -17,6 +17,7 @@ async function bootstrap() {
     bodyParser: false, // Disable default parser to handle raw body manually
   });
 
+  app.enableShutdownHooks();
   registerPublicAvatars(app);
 
   registerRequestBodyParsers(app);

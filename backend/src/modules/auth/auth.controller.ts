@@ -1,5 +1,7 @@
 import {
   Controller,
+  Req,
+  UseGuards,
   Post,
   Body,
   UsePipes,
@@ -7,6 +9,9 @@ import {
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { JwtAuthGuard } from './jwt-auth.guard';
+import { AdminGuard } from './guards/admin.guard';
 import { AuthService } from './auth.service';
 import { CreateUserDto } from '../users/dto/create-user.dto';
 import { LoginDto } from './dto/login.dto';
@@ -44,48 +49,24 @@ export class AuthController {
       );
     }
   }
+
   @Post('login')
-  @UsePipes(new ValidationPipe())
+  @Throttle({
+    short: { limit: 3, ttl: 1000 },
+    medium: { limit: 12, ttl: 60000 },
+  })
+  @UsePipes(new ValidationPipe({ whitelist: true }))
   async login(@Body() loginDto: LoginDto) {
-    try {
-      console.log('Login attempt for:', loginDto.email);
+    return this.authService.loginWithPassword(
+      loginDto.email,
+      loginDto.password,
+    );
+  }
 
-      const user = await this.authService.validateUser(
-        loginDto.email,
-        loginDto.password,
-      );
-
-      console.log('User validation result:', user ? 'Success' : 'Failed');
-
-      if (!user) {
-        console.log('Invalid credentials for:', loginDto.email);
-        throw new HttpException('Invalid credentials', HttpStatus.UNAUTHORIZED);
-      }
-
-      console.log('Generating token for user:', user.id);
-      const result = await this.authService.login(user);
-      console.log('Login successful for:', loginDto.email);
-
-      return result;
-    } catch (error) {
-      console.error('Login error for', loginDto.email + ':', error);
-
-      if (error instanceof HttpException) {
-        console.error(
-          'HttpException:',
-          error.message,
-          'Status:',
-          error.getStatus(),
-        );
-        throw error;
-      }
-
-      console.error('Unexpected error:', error);
-      throw new HttpException(
-        'Internal server error',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
-    }
+  @Post('logout')
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  async logout(@Req() req: { user: { userId: string; sessionId: string } }) {
+    return this.authService.logoutAdmin(req.user.userId, req.user.sessionId);
   }
 
   @Post('social')

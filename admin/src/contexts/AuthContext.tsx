@@ -10,14 +10,14 @@ interface User {
 interface AuthContextType {
     user: User | null;
     login: (email: string, password: string) => Promise<void>;
-    logout: () => void;
+    logout: () => Promise<boolean>;
     isAuthenticated: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-    const storedUser = localStorage.getItem('admin_user');
+    const storedUser = sessionStorage.getItem('admin_user');
     const [user, setUser] = useState<User | null>(
         storedUser ? JSON.parse(storedUser) : null,
     );
@@ -28,22 +28,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const token = data.accessToken || data.access_token;
         if (!token) throw new Error('Invalid response from server');
 
-        const payload = JSON.parse(atob(token.split('.')[1]));
+        const payload = data.user;
         const validRoles = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'];
-        if (!validRoles.includes(payload.role)) {
+        if (!payload?.id || !validRoles.includes(payload.role)) {
             throw new Error('Access denied: Admin role required');
         }
 
-        localStorage.setItem('admin_token', token);
-        const userObj = { id: payload.sub, email: payload.email || email, role: payload.role };
-        localStorage.setItem('admin_user', JSON.stringify(userObj));
+        sessionStorage.setItem('admin_token', token);
+        const userObj = { id: payload.id, email: payload.email || email, role: payload.role };
+        sessionStorage.setItem('admin_user', JSON.stringify(userObj));
         setUser(userObj);
     }, []);
 
-    const logout = useCallback(() => {
-        localStorage.removeItem('admin_token');
-        localStorage.removeItem('admin_user');
-        setUser(null);
+    const logout = useCallback(async () => {
+        try {
+            await adminAuth.logout();
+            return true;
+        } catch {
+            return false;
+        } finally {
+            sessionStorage.removeItem('admin_token');
+            sessionStorage.removeItem('admin_user');
+            setUser(null);
+        }
     }, []);
 
     return (

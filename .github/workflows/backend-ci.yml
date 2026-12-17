@@ -96,6 +96,8 @@ jobs:
       - name: Check deployment shell syntax
         run: |
           bash -n ../deploy/deploy-backend.sh
+          bash -n ../deploy/check-backend-liveness.sh
+          bash ../deploy/check-backend-liveness.test.sh
           bash -n ../deploy/backend-release-ssh.sh
       - name: Prepare isolated test database
         run: npm run typeorm:schema:sync
@@ -176,7 +178,7 @@ jobs:
         run: |
           umask 077
           mkdir -p release/deploy
-          cp deploy/deploy-backend.sh deploy/docker-compose.backend.yml deploy/docker-compose.infra.yml release/deploy/
+          cp deploy/deploy-backend.sh deploy/check-backend-liveness.sh deploy/docker-compose.backend.yml deploy/docker-compose.infra.yml release/deploy/
       - name: Validate and stage new production configuration
         env:
           BACKEND_IMAGE: ${{ secrets.DOCKER_USERNAME }}/paykey-backend@${{ needs.docker-build.outputs.digest }}
