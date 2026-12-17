@@ -163,6 +163,63 @@ describe('production webhook enforcement', () => {
     expect(stored.status).toBe(TransactionStatus.SUCCESS);
   });
 
+  it.each([
+    ['104.00', '104', true],
+    ['104.00', '103.99', false],
+    ['99.99', '99.99', false],
+    ['invalid', '100', false],
+  ] as const)(
+    'checks the original STK quote %s against the provider total %s',
+    async (quoted, actual, accepted) => {
+      const { controller, manager, getPaymentStatus } = makeController();
+      const identity = {
+        invoice_id: 'provider-id',
+        currency: 'KES',
+        api_ref: 'deposit-tx',
+      };
+      manager.find.mockResolvedValue([
+        {
+          id: identity.api_ref,
+          provider: 'INTASEND',
+          userId: 'owner',
+          providerRef: identity.invoice_id,
+          status: TransactionStatus.PENDING,
+          type: TransactionType.DEPOSIT,
+          amount: 100,
+          currency: 'KES',
+          metadata: {
+            intaSendResponse: { invoice: { ...identity, value: quoted } },
+          },
+        },
+      ]);
+      getPaymentStatus.mockResolvedValue({
+        invoice: { ...identity, value: actual, state: 'COMPLETE' },
+      });
+      const result = controller.handleIntaSendWebhook(
+        req,
+        'verified-signature',
+        {
+          ...identity,
+          state: 'COMPLETE',
+          value: '999',
+        },
+      );
+      if (accepted) {
+        await result;
+        expect(manager.increment).toHaveBeenCalledWith(
+          expect.anything(),
+          { id: 'owner' },
+          'walletBalance',
+          100,
+        );
+      } else {
+        await expect(result).rejects.toThrow('Unverified deposit invoice');
+        expect(manager.increment).not.toHaveBeenCalled();
+        expect(manager.save).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('releases clearing balance once when a deposit fails', async () => {
     const { controller, manager, getPaymentStatus } = makeController();
     getPaymentStatus.mockResolvedValue({

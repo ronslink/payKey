@@ -828,9 +828,17 @@ export class PaymentsController {
         'Deposit initiation not yet confirmed',
       );
     }
+    type Initiation = {
+      invoice?: {
+        invoice_id?: string;
+        currency?: string;
+        value?: string | number;
+      };
+    };
     const meta = tx.metadata as {
       method?: string;
-      stkResponse?: unknown;
+      stkResponse?: Initiation;
+      intaSendResponse?: Initiation;
     } | null;
     const checkout = meta?.method === 'CHECKOUT';
     const reference = meta?.stkResponse ? tx.accountReference : tx.id;
@@ -856,16 +864,29 @@ export class PaymentsController {
       });
     const invoice = result?.invoice;
     const value = Number(invoice?.value);
+    // An STK invoice may include fees paid by the sender. Compare against
+    // the provider's original quote, never against callback-supplied amounts.
+    // Business-paid checkouts have no STK quote. Credit only tx.amount.
+    const quote = checkout
+      ? undefined
+      : (meta?.stkResponse ?? meta?.intaSendResponse)?.invoice;
     const minor = Math.round(Number(tx.amount) * 100);
+    const expected = quote?.value == null ? minor : Number(quote.value) * 100;
+    const expectedMinor = Math.round(expected);
     if (
       !invoice ||
+      (quote?.invoice_id != null && quote.invoice_id !== invoiceId) ||
+      (quote?.currency != null && quote.currency !== tx.currency) ||
+      !Number.isSafeInteger(expectedMinor) ||
+      Math.abs(expected - expectedMinor) > 0.000001 ||
+      expectedMinor < minor ||
       invoice.invoice_id !== invoiceId ||
       invoice.api_ref !== reference ||
       invoice.currency !== tx.currency ||
       !Number.isSafeInteger(minor) ||
       minor <= 0 ||
       !Number.isFinite(value) ||
-      Math.abs(value * 100 - minor) > 0.000001
+      Math.abs(value * 100 - expectedMinor) > 0.000001
     ) {
       this.logger.warn({
         event: 'deposit_verification_mismatch',
