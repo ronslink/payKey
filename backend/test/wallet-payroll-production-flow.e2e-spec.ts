@@ -64,6 +64,7 @@ describe('Wallet Top-up to Payroll Payout Production Flow E2E', () => {
       status: 'Processing',
     }),
     verifyWebhookSignature: jest.fn().mockReturnValue(true),
+    getPaymentStatus: jest.fn(),
     getPayoutStatus: jest.fn().mockResolvedValue({ status: 'COMPLETE' }),
     getWalletBalance: jest.fn().mockResolvedValue({ available_balance: 0 }),
   };
@@ -183,12 +184,23 @@ describe('Wallet Top-up to Payroll Payout Production Flow E2E', () => {
         type: TransactionType.DEPOSIT,
       });
 
+    // Exercise live-mode confirmation with a provider double and real database locks.
+    process.env.NODE_ENV = 'production';
+    intaSendMock.getPaymentStatus.mockResolvedValue({
+      invoice: {
+        invoice_id: 'payment-invoice',
+        api_ref: depositTx.id,
+        currency: 'KES',
+        value: String(topupAmount),
+        state: 'COMPLETE',
+      },
+    });
     const deliverTopup = (state: 'CLEARING' | 'COMPLETE') =>
       request(app.getHttpServer())
         .post('/webhooks/intasend')
         .set('X-IntaSend-Signature', 'test-signature')
         .send({
-          invoice_id: 'sandbox-topup-checkout',
+          invoice_id: 'payment-invoice',
           api_ref: depositTx.id,
           state,
           provider: 'CARD-PAYMENT',
@@ -204,7 +216,12 @@ describe('Wallet Top-up to Payroll Payout Production Flow E2E', () => {
     expect(Number(clearingUser.clearingBalance)).toBe(topupAmount);
     expect(Number(clearingUser.walletBalance)).toBe(0);
 
+    expect(intaSendMock.getPaymentStatus).toHaveBeenCalledWith(
+      'sandbox-topup-checkout',
+      'checkout',
+    );
     await deliverTopup('COMPLETE');
+    process.env.NODE_ENV = originalNodeEnv;
 
     const creditedUser = await dataSource.getRepository(User).findOneByOrFail({
       id: user.userId,

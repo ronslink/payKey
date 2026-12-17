@@ -333,6 +333,7 @@ export class IntaSendService {
     invoice: {
       invoice_id: string;
       state: string;
+      clearing_status?: string;
       currency: string;
       value: string | number;
       api_ref: string;
@@ -345,6 +346,7 @@ export class IntaSendService {
         invoice: {
           invoice_id: string;
           state: string;
+          clearing_status?: string;
           currency: string;
           value: string | number;
           api_ref: string;

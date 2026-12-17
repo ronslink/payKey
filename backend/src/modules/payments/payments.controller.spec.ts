@@ -112,10 +112,22 @@ describe('production webhook enforcement', () => {
   });
 
   it('credits pending → clearing → paid once across differently shaped retries', async () => {
-    const { controller, manager } = makeController();
+    const { controller, manager, getPaymentStatus } = makeController();
+    getPaymentStatus.mockResolvedValue({
+      invoice: {
+        invoice_id: 'provider-id',
+        api_ref: 'deposit-tx',
+        currency: 'KES',
+        value: '100.00',
+        state: 'COMPLETE',
+      },
+    });
     const stored = {
       status: TransactionStatus.PENDING,
       providerRef: 'provider-id',
+      id: 'deposit-tx',
+      currency: 'KES',
+      provider: 'INTASEND',
       type: TransactionType.DEPOSIT,
       userId: 'owner',
       amount: 100,
@@ -152,11 +164,23 @@ describe('production webhook enforcement', () => {
   });
 
   it('releases clearing balance once when a deposit fails', async () => {
-    const { controller, manager } = makeController();
+    const { controller, manager, getPaymentStatus } = makeController();
+    getPaymentStatus.mockResolvedValue({
+      invoice: {
+        invoice_id: 'provider-id',
+        api_ref: 'deposit-tx',
+        currency: 'KES',
+        value: '100.00',
+        state: 'FAILED',
+      },
+    });
     manager.find.mockResolvedValue([
       {
         status: TransactionStatus.CLEARING,
         providerRef: 'provider-id',
+        id: 'deposit-tx',
+        currency: 'KES',
+        provider: 'INTASEND',
         type: TransactionType.DEPOSIT,
         userId: 'owner',
         amount: 100,
@@ -173,6 +197,68 @@ describe('production webhook enforcement', () => {
     });
     expect(manager.increment).not.toHaveBeenCalled();
     expect(manager.decrement).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    undefined,
+    { value: '101' },
+    { currency: 'USD' },
+    { api_ref: 'other' },
+    { invoice_id: 'other' },
+    { state: 'PENDING' },
+    { clearing_status: 'CLEARING' },
+  ])('does not credit an unconfirmed deposit (%j)', async (mismatch) => {
+    const { controller, manager, getPaymentStatus } = makeController();
+    const tx = {
+      id: 'deposit-tx',
+      provider: 'INTASEND',
+      providerRef: 'provider-id',
+      status: TransactionStatus.PENDING,
+      type: TransactionType.DEPOSIT,
+      amount: 100,
+      currency: 'KES',
+    };
+    manager.find.mockResolvedValue([tx]);
+    getPaymentStatus.mockResolvedValue({
+      invoice: mismatch && {
+        invoice_id: 'provider-id',
+        api_ref: tx.id,
+        currency: 'KES',
+        value: '100.00',
+        state: 'COMPLETE',
+        ...mismatch,
+      },
+    });
+    await expect(
+      controller.handleIntaSendWebhook(req, 'verified-signature', {
+        invoice_id: 'provider-id',
+        state: 'COMPLETE',
+      }),
+    ).rejects.toThrow();
+    expect(manager.increment).not.toHaveBeenCalled();
+    expect(manager.save).not.toHaveBeenCalled();
+    expect(tx.status).toBe(TransactionStatus.PENDING);
+  });
+
+  it('keeps a deposit with no local initiation result pending', async () => {
+    const { controller, manager, getPaymentStatus } = makeController();
+    manager.find.mockResolvedValue([
+      {
+        id: 'deposit-tx',
+        provider: 'INTASEND',
+        providerRef: null,
+        status: TransactionStatus.PENDING,
+        type: TransactionType.DEPOSIT,
+      },
+    ]);
+    await expect(
+      controller.handleIntaSendWebhook(req, 'verified-signature', {
+        invoice_id: 'provider-id',
+        state: 'COMPLETE',
+      }),
+    ).rejects.toThrow('Deposit initiation');
+    expect(getPaymentStatus).not.toHaveBeenCalled();
+    expect(manager.increment).not.toHaveBeenCalled();
   });
 
   it('records a late legacy payment without overwriting Stripe entitlement', async () => {

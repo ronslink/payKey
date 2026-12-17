@@ -11,6 +11,7 @@ import {
   UnauthorizedException,
   Logger,
   BadRequestException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Request as ExpressRequest } from 'express';
 
@@ -666,6 +667,13 @@ export class PaymentsController {
           continue;
         }
 
+        // A callback can request a transition but cannot authorize a credit.
+        if (tx.type === TransactionType.DEPOSIT && livePayments) {
+          if (transactions.length !== 1) {
+            throw new BadRequestException('Ambiguous deposit reference');
+          }
+          await this.verifyDeposit(tx, invoice_id, api_ref, newStatus);
+        }
         tx.status = newStatus;
         notificationStatus = this.preferNotificationStatus(
           notificationStatus,
@@ -799,6 +807,89 @@ export class PaymentsController {
         challenge: body.challenge, // Echo challenge if present (required by IntaSend)
       };
     });
+  }
+
+  private async verifyDeposit(
+    tx: Transaction,
+    invoiceId: string | undefined,
+    callbackRef: string | undefined,
+    requested: TransactionStatus,
+  ) {
+    if (
+      tx.provider !== 'INTASEND' ||
+      !invoiceId ||
+      typeof invoiceId !== 'string'
+    ) {
+      throw new BadRequestException('Invalid deposit provider or invoice');
+    }
+    if (!tx.providerRef || tx.providerRef === 'PENDING') {
+      // The collection request may still be in flight. Leave balances unchanged.
+      throw new ServiceUnavailableException(
+        'Deposit initiation not yet confirmed',
+      );
+    }
+    const meta = tx.metadata as {
+      method?: string;
+      stkResponse?: unknown;
+    } | null;
+    const checkout = meta?.method === 'CHECKOUT';
+    const reference = meta?.stkResponse ? tx.accountReference : tx.id;
+    if (
+      !reference ||
+      (callbackRef && callbackRef !== reference) ||
+      (!checkout && tx.providerRef !== invoiceId)
+    ) {
+      throw new BadRequestException('Deposit reference mismatch');
+    }
+    // Some historical checkouts stored the local transaction ID as a fallback.
+    // The verified provider invoice must always reference this exact transaction.
+    const byCheckout = checkout && tx.providerRef !== tx.id;
+    const result = await this.intaSendService
+      .getPaymentStatus(
+        byCheckout ? tx.providerRef : invoiceId,
+        byCheckout ? 'checkout' : 'invoice',
+      )
+      .catch(() => {
+        throw new ServiceUnavailableException(
+          'Deposit verification unavailable',
+        );
+      });
+    const invoice = result?.invoice;
+    const value = Number(invoice?.value);
+    const minor = Math.round(Number(tx.amount) * 100);
+    if (
+      !invoice ||
+      invoice.invoice_id !== invoiceId ||
+      invoice.api_ref !== reference ||
+      invoice.currency !== tx.currency ||
+      !Number.isSafeInteger(minor) ||
+      minor <= 0 ||
+      !Number.isFinite(value) ||
+      Math.abs(value * 100 - minor) > 0.000001
+    ) {
+      this.logger.warn({
+        event: 'deposit_verification_mismatch',
+        transactionId: tx.id,
+      });
+      throw new BadRequestException('Unverified deposit invoice');
+    }
+    const state = String(invoice.state).toUpperCase();
+    const clearing = String(invoice.clearing_status || '').toUpperCase();
+    if (
+      requested === TransactionStatus.SUCCESS &&
+      state === 'COMPLETE' &&
+      clearing !== 'CLEARING'
+    )
+      return;
+    if (
+      requested === TransactionStatus.CLEARING &&
+      ['CLEARING', 'COMPLETE'].includes(state)
+    )
+      return;
+    if (requested === TransactionStatus.FAILED && state === 'FAILED') return;
+    throw new ServiceUnavailableException(
+      'Deposit status has not been confirmed',
+    );
   }
 
   private async settleIntaSendSubscription(
