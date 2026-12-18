@@ -38,6 +38,7 @@ import { Campaign } from '../modules/subscriptions/entities/campaign.entity';
 import { SupportTicket } from '../modules/support/entities/support-ticket.entity';
 import { SupportMessage } from '../modules/support/entities/support-message.entity';
 import { AdminAuditLog } from '../modules/admin/entities/audit-log.entity';
+import { PasswordResetToken } from '../modules/auth/entities/password-reset-token.entity';
 
 /**
  * Get database configuration for TypeORM
@@ -94,6 +95,7 @@ export const getDatabaseConfig = (
       SupportTicket,
       SupportMessage,
       AdminAuditLog,
+      PasswordResetToken,
     ],
     synchronize: !production && (isTest || get('DB_SYNCHRONIZE') === 'true'),
     logging:

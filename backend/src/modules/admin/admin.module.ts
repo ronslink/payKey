@@ -30,6 +30,7 @@ import { AdminAuditController } from './admin-audit.controller';
 import { AdminOperationsController } from './admin-operations.controller';
 import { DeletionRequest } from '../data-deletion/entities/deletion-request.entity';
 import { DataDeletionModule } from '../data-deletion/data-deletion.module';
+import { AuthModule } from '../auth/auth.module';
 
 @Module({
   imports: [
@@ -60,6 +61,7 @@ import { DataDeletionModule } from '../data-deletion/data-deletion.module';
     SystemConfigModule,
     NotificationsModule,
     DataDeletionModule,
+    AuthModule,
   ],
   controllers: [
     AdminController,

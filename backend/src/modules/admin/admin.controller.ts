@@ -1,6 +1,8 @@
 import {
   Controller,
   Get,
+  Post,
+  ParseUUIDPipe,
   Patch,
   Body,
   Req,
@@ -15,10 +17,15 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../users/entities/user.entity';
 import { AdminService } from './admin.service';
 
+import { AuthService } from '../auth/auth.service';
+
 @Controller('api/admin')
 @UseGuards(JwtAuthGuard, AdminGuard, RolesGuard)
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly authService: AuthService,
+  ) {}
 
   // ─── Analytics ──────────────────────────────────────────────────────────────
 
@@ -73,6 +80,34 @@ export class AdminController {
       req.user.userId,
       req.ip,
     );
+  }
+
+  @Post('users/:id/reset-password')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  async sendUserPasswordReset(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: { user: { userId: string }; ip?: string },
+  ) {
+    const result = await this.authService.adminSendPasswordReset(id);
+
+    await this.adminService.logAction({
+      adminUserId: req.user.userId,
+      action: 'SEND_PASSWORD_RESET',
+      entityType: 'USER',
+      entityId: id,
+      oldValues: null,
+      newValues: {
+        email: result.email,
+        delivered: result.delivered,
+        error: result.error ?? null,
+      },
+      ipAddress: req.ip,
+    });
+
+    return {
+      success: result.delivered,
+      ...result,
+    };
   }
 
   // ─── Workers ────────────────────────────────────────────────────────────────

@@ -745,7 +745,27 @@ export class AdminService {
         }),
       ]);
 
-    return { user, workers, recentTransactions, subscription, payPeriods };
+    const safeUser = user
+      ? {
+          ...user,
+          hasPassword: Boolean(user.passwordHash),
+          hasGoogleLogin: Boolean(user.googleId),
+          hasAppleLogin: Boolean(user.appleId),
+        }
+      : null;
+
+    if (safeUser) {
+      Reflect.deleteProperty(safeUser, 'passwordHash');
+      Reflect.deleteProperty(safeUser, 'pin');
+    }
+
+    return {
+      user: safeUser,
+      workers,
+      recentTransactions,
+      subscription,
+      payPeriods,
+    };
   }
 
   // ─── Workers ────────────────────────────────────────────────────────────────

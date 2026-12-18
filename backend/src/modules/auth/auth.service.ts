@@ -1,5 +1,8 @@
 import {
   Injectable,
+  BadRequestException,
+  NotFoundException,
+  Optional,
   Logger,
   ConflictException,
   ServiceUnavailableException,
@@ -13,11 +16,22 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { CreateUserDto } from '../users/dto/create-user.dto';
-import { User } from '../users/entities/user.entity';
+import { User, UserRole } from '../users/entities/user.entity';
 import * as bcrypt from 'bcrypt';
 import * as appleSignin from 'apple-signin-auth';
 import { ConfigService } from '@nestjs/config';
 import { OAuth2Client } from 'google-auth-library';
+
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Repository } from 'typeorm';
+import * as crypto from 'crypto';
+import {
+  PasswordResetRequester,
+  PasswordResetToken,
+} from './entities/password-reset-token.entity';
+import { NotificationsService } from '../notifications/notifications.service';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 
 interface JwtPayload {
   email: string;
@@ -30,6 +44,16 @@ interface JwtPayload {
 
 import { SocialLoginDto, SocialProvider } from './dto/social-login.dto';
 
+const PASSWORD_RESET_TTL_MINUTES = 15;
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
+const PASSWORD_RESET_MAX_ATTEMPTS = 5;
+const PASSWORD_RESET_COOLDOWN_MESSAGE =
+  'Please wait 60 seconds before requesting another code.';
+const PASSWORD_RESET_GENERIC_MESSAGE =
+  'If an account with that email exists, we have sent a password reset code.';
+const PASSWORD_RESET_INVALID_CODE_MESSAGE =
+  'Invalid or expired reset code. Please request a new code.';
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -38,6 +62,11 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     private readonly sessions: AdminSessions,
+    @Optional()
+    @InjectRepository(PasswordResetToken)
+    private passwordResetTokenRepo?: Repository<PasswordResetToken>,
+    @Optional()
+    private notificationsService?: NotificationsService,
   ) {}
 
   async loginWithPassword(email: string, password: string) {
@@ -158,6 +187,376 @@ export class AuthService {
     });
 
     return this.login(user);
+  }
+
+  private requirePasswordResetDependencies(): {
+    tokenRepo: Repository<PasswordResetToken>;
+    notifications: NotificationsService;
+  } {
+    if (!this.passwordResetTokenRepo || !this.notificationsService) {
+      throw new ServiceUnavailableException(
+        'Password reset service is not configured',
+      );
+    }
+    return {
+      tokenRepo: this.passwordResetTokenRepo,
+      notifications: this.notificationsService,
+    };
+  }
+
+  private getDisplayName(
+    user: Pick<User, 'firstName' | 'businessName'>,
+  ): string {
+    return user.firstName?.trim() || user.businessName?.trim() || 'there';
+  }
+
+  passwordResetAvailable(): boolean {
+    return (
+      this.configService.get<string>('NODE_ENV') !== 'production' ||
+      (this.configService.get<string>('EMAIL_PROVIDER') === 'SENDGRID' &&
+        !!this.configService.get<string>('SENDGRID_API_KEY')?.trim() &&
+        !!this.configService.get<string>('SENDGRID_FROM_EMAIL')?.trim())
+    );
+  }
+
+  private requirePasswordResetDelivery() {
+    if (!this.passwordResetAvailable()) {
+      throw new ServiceUnavailableException(
+        'Email recovery is temporarily unavailable. Please contact PayDome support.',
+      );
+    }
+  }
+
+  // Respond before the account lookup or mail provider can reveal account existence through timing.
+  startPasswordReset(email: string) {
+    this.requirePasswordResetDelivery();
+    void this.requestPasswordReset(email).catch(() =>
+      this.logger.error('Password reset request failed'),
+    );
+    return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+  }
+
+  async requestPasswordReset(email: string): Promise<{ message: string }> {
+    const { tokenRepo, notifications } =
+      this.requirePasswordResetDependencies();
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.usersService.findOneByEmail(normalizedEmail);
+
+    if (!user || user.role === UserRole.WORKER) {
+      return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+    }
+
+    const { delivered, error } = await this.issueAndSendPasswordResetCode(
+      user,
+      PasswordResetRequester.SELF,
+      tokenRepo,
+      notifications,
+    );
+
+    if (!delivered && error !== PASSWORD_RESET_COOLDOWN_MESSAGE) {
+      this.logger.error(
+        `Failed to deliver password reset email for user ${user.id}: ${error ?? 'unknown error'}`,
+      );
+    }
+
+    return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+  }
+
+  /**
+   * Admin-triggered password reset email for a specific user account.
+   * Returns actual delivery status so support operators know if email succeeded.
+   */
+  async adminSendPasswordReset(userId: string): Promise<{
+    email: string;
+    delivered: boolean;
+    expiresAt: Date;
+    error?: string;
+  }> {
+    this.requirePasswordResetDelivery();
+    const { tokenRepo, notifications } =
+      this.requirePasswordResetDependencies();
+    const user = await this.usersService.findOneById(userId);
+    if (!user) {
+      throw new NotFoundException(`User ${userId} not found`);
+    }
+    if (user.role === UserRole.WORKER) {
+      throw new BadRequestException(
+        'Worker portal accounts sign in with a phone number and PIN rather than an email password.',
+      );
+    }
+
+    const result = await this.issueAndSendPasswordResetCode(
+      user,
+      PasswordResetRequester.ADMIN,
+      tokenRepo,
+      notifications,
+    );
+
+    return {
+      email: user.email,
+      delivered: result.delivered,
+      expiresAt: result.expiresAt,
+      ...(result.error ? { error: result.error } : {}),
+    };
+  }
+
+  private async issueAndSendPasswordResetCode(
+    user: User,
+    requestedBy: PasswordResetRequester,
+    tokenRepo: Repository<PasswordResetToken>,
+    notifications: NotificationsService,
+  ): Promise<{ delivered: boolean; expiresAt: Date; error?: string }> {
+    const now = new Date();
+    const expiresAt = new Date(
+      now.getTime() + PASSWORD_RESET_TTL_MINUTES * 60 * 1000,
+    );
+
+    const code = crypto.randomInt(100000, 1000000).toString();
+    const codeHash = await bcrypt.hash(code, 10);
+
+    // Every credential mutation locks the same user first. Never hold the lock during email I/O.
+    const savedToken = await tokenRepo.manager.transaction(async (manager) => {
+      const current = await manager.findOne(User, {
+        where: { id: user.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !current ||
+        current.email !== user.email ||
+        current.role === UserRole.WORKER
+      ) {
+        throw new BadRequestException('Account unavailable');
+      }
+      const tokens = manager.getRepository(PasswordResetToken);
+      const latest = await tokens.findOne({
+        where: { userId: user.id, usedAt: IsNull() },
+        order: { createdAt: 'DESC' },
+      });
+      if (
+        latest &&
+        Date.now() - latest.createdAt.getTime() < PASSWORD_RESET_COOLDOWN_MS
+      ) {
+        return null;
+      }
+      await tokens.update(
+        { userId: user.id, usedAt: IsNull() },
+        { usedAt: now },
+      );
+      return tokens.save(
+        tokens.create({
+          userId: user.id,
+          codeHash,
+          expiresAt,
+          usedAt: null,
+          attempts: 0,
+          requestedBy,
+        }),
+      );
+    });
+    if (!savedToken) {
+      return {
+        delivered: false,
+        expiresAt,
+        error: PASSWORD_RESET_COOLDOWN_MESSAGE,
+      };
+    }
+
+    const emailResult = await notifications
+      .sendPasswordResetCodeEmail(
+        user.email,
+        this.getDisplayName(user),
+        code,
+        PASSWORD_RESET_TTL_MINUTES,
+      )
+      .catch(() => ({ success: false, error: 'Email delivery failed' }));
+
+    if (!emailResult.success) {
+      // Do not leave an undelivered code active.
+      await tokenRepo.update({ id: savedToken.id }, { usedAt: new Date() });
+    }
+
+    return {
+      delivered: emailResult.success,
+      expiresAt,
+      error: emailResult.error,
+    };
+  }
+
+  /**
+   * Verify a 6-digit password reset code and set a new password.
+   */
+  async resetPassword(dto: ResetPasswordDto): Promise<{ message: string }> {
+    const { tokenRepo, notifications } =
+      this.requirePasswordResetDependencies();
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const normalizedCode = dto.code.trim();
+
+    const user = await this.usersService.findOneByEmail(normalizedEmail);
+    if (!user || user.role === UserRole.WORKER) {
+      throw new BadRequestException(PASSWORD_RESET_INVALID_CODE_MESSAGE);
+    }
+
+    const accepted = await tokenRepo.manager.transaction(async (manager) => {
+      const current = await manager.findOne(User, {
+        where: { id: user.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !current ||
+        current.email !== user.email ||
+        current.role === UserRole.WORKER
+      )
+        return false;
+      const tokens = manager.getRepository(PasswordResetToken);
+      const token = await tokens.findOne({
+        where: { userId: user.id, usedAt: IsNull() },
+        order: { createdAt: 'DESC' },
+      });
+
+      const now = new Date();
+      if (!token) {
+        return false;
+      }
+
+      if (
+        token.expiresAt.getTime() <= now.getTime() ||
+        token.attempts >= PASSWORD_RESET_MAX_ATTEMPTS
+      ) {
+        await tokens.update(
+          { id: token.id, usedAt: IsNull() },
+          { usedAt: now },
+        );
+        return false;
+      }
+
+      const codeMatches = await bcrypt.compare(normalizedCode, token.codeHash);
+      if (!codeMatches) {
+        const nextAttempts = token.attempts + 1;
+        await tokens.update(
+          { id: token.id },
+          {
+            attempts: nextAttempts,
+            ...(nextAttempts >= PASSWORD_RESET_MAX_ATTEMPTS
+              ? { usedAt: now }
+              : {}),
+          },
+        );
+        return false;
+      }
+
+      // Atomically consume this token so concurrent replay requests cannot both succeed.
+      const claimed = await tokens.update(
+        { id: token.id, usedAt: IsNull() },
+        { usedAt: now },
+      );
+      if (claimed.affected !== 1) {
+        return false;
+      }
+
+      const passwordHash = await bcrypt.hash(dto.newPassword, 10);
+      await this.usersService.updatePasswordHash(
+        user.id,
+        passwordHash,
+        manager,
+      );
+
+      // Ensure no other active codes remain for this account.
+      await tokens.update(
+        { userId: user.id, usedAt: IsNull() },
+        { usedAt: now },
+      );
+
+      return true;
+    });
+    // Throw outside the transaction so failed attempts and expiration are persisted.
+    if (!accepted)
+      throw new BadRequestException(PASSWORD_RESET_INVALID_CODE_MESSAGE);
+
+    // Fire-and-forget confirmation email; never fail the completed reset.
+    notifications
+      .sendPasswordChangedEmail(user.email, this.getDisplayName(user))
+      .catch((err) =>
+        this.logger.warn(
+          `Password changed confirmation email failed for user ${user.id}: ${err instanceof Error ? err.message : 'unknown error'}`,
+        ),
+      );
+
+    return {
+      message:
+        'Password has been reset successfully. You can now sign in with your new password.',
+    };
+  }
+
+  /**
+   * Authenticated password change (or first-time password creation for social-only accounts).
+   */
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+  ): Promise<{ message: string }> {
+    const user = await this.usersService.findOneById(userId);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (user.role === UserRole.WORKER) {
+      throw new BadRequestException(
+        'Worker portal accounts use a PIN instead of a password.',
+      );
+    }
+
+    if (user.passwordHash) {
+      if (!dto.currentPassword) {
+        throw new BadRequestException('Current password is required');
+      }
+      const matchesCurrent = await bcrypt.compare(
+        dto.currentPassword,
+        user.passwordHash,
+      );
+      if (!matchesCurrent) {
+        throw new BadRequestException('Current password is incorrect');
+      }
+      if (dto.newPassword === dto.currentPassword) {
+        throw new BadRequestException(
+          'New password must be different from your current password',
+        );
+      }
+    }
+
+    const { tokenRepo } = this.requirePasswordResetDependencies();
+    const passwordHash = await bcrypt.hash(dto.newPassword, 10);
+    await tokenRepo.manager.transaction(async (manager) => {
+      const current = await manager.findOne(User, {
+        where: { id: user.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !current ||
+        current.role === UserRole.WORKER ||
+        current.passwordHash !== user.passwordHash
+      ) {
+        throw new BadRequestException('Account changed. Please sign in again.');
+      }
+      await this.usersService.updatePasswordHash(
+        user.id,
+        passwordHash,
+        manager,
+      );
+      await manager
+        .getRepository(PasswordResetToken)
+        .update({ userId: user.id, usedAt: IsNull() }, { usedAt: new Date() });
+    });
+
+    if (this.notificationsService) {
+      this.notificationsService
+        .sendPasswordChangedEmail(user.email, this.getDisplayName(user))
+        .catch((err) =>
+          this.logger.warn(
+            `Password changed confirmation email failed for user ${user.id}: ${err instanceof Error ? err.message : 'unknown error'}`,
+          ),
+        );
+    }
+
+    return { message: 'Password updated successfully.' };
   }
 
   private async verifyAppleToken(idToken: string) {

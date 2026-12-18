@@ -25,6 +25,7 @@ interface NotificationRequest {
   recipientToken?: string; // FCM device token for push
   subject?: string;
   message: string;
+  html?: string;
   type: NotificationType;
   priority?: 'LOW' | 'MEDIUM' | 'HIGH';
   metadata?: Record<string, any>;
@@ -246,7 +247,6 @@ export class NotificationsService implements OnModuleInit {
           `MOCK EMAIL sent to ${notificationRequest.recipientEmail}`,
         );
         this.logger.log(`Subject: ${notificationRequest.subject}`);
-        this.logger.log(`Message: ${notificationRequest.message}`);
         return {
           success: true,
           messageId: `email_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
@@ -288,6 +288,9 @@ export class NotificationsService implements OnModuleInit {
                 type: 'text/plain',
                 value: notificationRequest.message,
               },
+              ...(notificationRequest.html
+                ? [{ type: 'text/html', value: notificationRequest.html }]
+                : []),
             ],
           },
           {
@@ -295,6 +298,7 @@ export class NotificationsService implements OnModuleInit {
               Authorization: `Bearer ${apiKey}`,
               'Content-Type': 'application/json',
             },
+            timeout: 10000,
           },
         ),
       );
@@ -590,6 +594,99 @@ export class NotificationsService implements OnModuleInit {
         dueDate: dueDate ? new Date(dueDate).toISOString() : '',
         transactionType: 'SUBSCRIPTION',
       },
+    });
+
+    return { success: result.success, error: result.error };
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  async sendPasswordResetCodeEmail(
+    recipientEmail: string,
+    recipientName: string,
+    code: string,
+    expiresInMinutes: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const safeDisplayName = recipientName?.trim() || 'there';
+    const htmlName = this.escapeHtml(safeDisplayName);
+    const htmlCode = this.escapeHtml(code);
+
+    const subject = 'Your PayDome password reset code';
+    const message = [
+      `Hi ${safeDisplayName},`,
+      '',
+      'We received a request to reset the password for your PayDome account.',
+      '',
+      `Your 6-digit reset code is: ${code}`,
+      '',
+      `This code expires in ${expiresInMinutes} minutes. Enter it on the PayDome password reset screen along with your new password.`,
+      '',
+      'If you did not request a password reset, you can safely ignore this email — your password will remain unchanged.',
+      '',
+      '— The PayDome Team',
+    ].join('\n');
+
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #1e293b;">
+        <h2 style="margin: 0 0 16px; color: #0f172a;">Reset your PayDome password</h2>
+        <p style="margin: 0 0 16px; line-height: 1.5;">Hi ${htmlName},</p>
+        <p style="margin: 0 0 16px; line-height: 1.5;">
+          We received a request to reset the password for your PayDome account. Enter this code on the PayDome password reset screen.
+        </p>
+        <div style="margin: 24px 0; padding: 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; text-align: center;">
+          <span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; font-family: monospace; color: #0f172a;">${htmlCode}</span>
+        </div>
+        <p style="margin: 0 0 12px; line-height: 1.5; color: #475569; font-size: 14px;">
+          This code expires in <strong>${expiresInMinutes} minutes</strong>.
+        </p>
+        <p style="margin: 0 0 24px; line-height: 1.5; color: #64748b; font-size: 13px;">
+          If you didn't request a password reset, you can safely ignore this email — your password will not change.
+        </p>
+        <p style="margin: 0; color: #64748b; font-size: 13px;">— The PayDome Team</p>
+      </div>
+    `.trim();
+
+    const result = await this.sendNotification({
+      recipientEmail,
+      subject,
+      message,
+      html,
+      type: NotificationType.EMAIL,
+      priority: 'HIGH',
+    });
+
+    return { success: result.success, error: result.error };
+  }
+
+  async sendPasswordChangedEmail(
+    recipientEmail: string,
+    recipientName: string,
+  ): Promise<{ success: boolean; error?: string }> {
+    const safeDisplayName = recipientName?.trim() || 'there';
+    const subject = 'Your PayDome password was changed';
+    const message = [
+      `Hi ${safeDisplayName},`,
+      '',
+      'This is a confirmation that the password for your PayDome account was just updated.',
+      '',
+      'If you did not make this change, please contact PayDome support immediately.',
+      '',
+      '— The PayDome Team',
+    ].join('\n');
+
+    const result = await this.sendNotification({
+      recipientEmail,
+      subject,
+      message,
+      type: NotificationType.EMAIL,
+      priority: 'HIGH',
     });
 
     return { success: result.success, error: result.error };

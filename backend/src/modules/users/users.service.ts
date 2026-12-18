@@ -1,6 +1,6 @@
 import { Injectable, ConflictException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { User, UserRole, UserTier } from './entities/user.entity';
 import { CreateUserDto } from './dto/create-user.dto';
 import { IntaSendService } from '../payments/intasend.service';
@@ -46,7 +46,30 @@ export class UsersService {
   }
 
   async findOneByEmail(email: string): Promise<User | null> {
-    return this.usersRepository.findOne({ where: { email } });
+    const normalized = email.trim();
+    const exact = await this.usersRepository.findOne({
+      where: { email: normalized },
+    });
+    if (exact) {
+      return exact;
+    }
+
+    if (typeof this.usersRepository.createQueryBuilder === 'function') {
+      return this.usersRepository
+        .createQueryBuilder('user')
+        .where('LOWER(user.email) = LOWER(:email)', { email: normalized })
+        .getOne();
+    }
+
+    return null;
+  }
+
+  async updatePasswordHash(
+    userId: string,
+    passwordHash: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    await manager.update(User, userId, { passwordHash });
   }
 
   async findOneById(id: string): Promise<User | null> {
@@ -69,9 +92,7 @@ export class UsersService {
     appleId?: string;
     photoUrl?: string;
   }): Promise<User> {
-    const existingUser = await this.usersRepository.findOne({
-      where: { email: details.email },
-    });
+    const existingUser = await this.findOneByEmail(details.email);
 
     if (existingUser) {
       // If user exists, link the social ID if not already linked
