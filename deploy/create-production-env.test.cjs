@@ -30,6 +30,19 @@ function composeEnvironment(candidate) {
   return environment;
 }
 
+test("rejects incomplete or misdirected password email configuration", () => {
+  const settings = { ...fixture, PASSWORD_EMAIL_PROVIDER: "RESEND" };
+  assert.throws(() => createProductionEnvironment(settings), /RESEND_API_KEY/);
+  assert.throws(
+    () => createProductionEnvironment({ ...settings, RESEND_API_KEY: "re_test" }),
+    /RESEND_FROM_EMAIL/,
+  );
+  assert.throws(
+    () => createProductionEnvironment({ ...fixture, PASSWORD_EMAIL_PROVIDER: "OTHER" }),
+    /PASSWORD_EMAIL_PROVIDER/,
+  );
+});
+
 test("rejects missing live payment verification and mutable image configuration", () => {
   assert.throws(
     () => createProductionEnvironment({ ...fixture, REDIS_PASSWORD: "" }),
@@ -130,7 +143,12 @@ test("production Compose models require immutable image/password and isolate hos
   );
   try {
     const envPath = path.join(directory, "candidate.env");
-    const candidate = createProductionEnvironment(fixture);
+    const candidate = createProductionEnvironment({
+      ...fixture,
+      PASSWORD_EMAIL_PROVIDER: "RESEND",
+      RESEND_API_KEY: "re_test",
+      RESEND_FROM_EMAIL: "noreply@paydome.co",
+    });
     fs.writeFileSync(envPath, candidate);
     for (const filename of [
       "docker-compose.backend.yml",
@@ -162,6 +180,9 @@ test("production Compose models require immutable image/password and isolate hos
         const backend = model.services.backend;
         assert.equal(backend.image, fixture.BACKEND_IMAGE);
         assert.equal(backend.init, true);
+        assert.equal(backend.environment.PASSWORD_EMAIL_PROVIDER, "RESEND");
+        assert.equal(backend.environment.RESEND_API_KEY, "re_test");
+        assert.equal(backend.environment.RESEND_FROM_EMAIL, "noreply@paydome.co");
         assert.equal(backend.environment.DOCKER_PROXY_URL, undefined);
         assert.equal(
           backend.environment.STRIPE_PUBLISHABLE_KEY,

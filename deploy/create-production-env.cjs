@@ -25,6 +25,9 @@ const optional = [
   "APPLE_BUNDLE_ID",
   "APPLE_PRIVATE_KEY",
   "EMAIL_PROVIDER",
+  "PASSWORD_EMAIL_PROVIDER",
+  "RESEND_API_KEY",
+  "RESEND_FROM_EMAIL",
   "SENDGRID_API_KEY",
   "SENDGRID_FROM_EMAIL",
   "SMS_PROVIDER",
@@ -84,6 +87,15 @@ function createProductionEnvironment(source) {
     throw new Error(
       "STRIPE_WEBHOOK_SECRET must be a Stripe webhook signing secret",
     );
+
+  if (source.PASSWORD_EMAIL_PROVIDER) {
+    if (source.PASSWORD_EMAIL_PROVIDER !== "RESEND")
+      throw new Error("Unsupported PASSWORD_EMAIL_PROVIDER");
+    if (!/^re_[a-zA-Z0-9_-]+$/.test(source.RESEND_API_KEY || ""))
+      throw new Error("A Resend sending key is required in RESEND_API_KEY");
+    if (source.RESEND_FROM_EMAIL !== "noreply@paydome.co")
+      throw new Error("RESEND_FROM_EMAIL must be noreply@paydome.co");
+  }
 
   const values = {
     NODE_ENV: "production",

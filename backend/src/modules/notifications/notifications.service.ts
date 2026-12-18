@@ -608,6 +608,85 @@ export class NotificationsService implements OnModuleInit {
       .replace(/'/g, '&#39;');
   }
 
+  // Password mail is enabled independently of campaigns and payroll reminders.
+  private get passwordProvider(): string {
+    return (
+      this.configService
+        .get<string>('PASSWORD_EMAIL_PROVIDER')
+        ?.trim()
+        .toUpperCase() || ''
+    );
+  }
+
+  isPasswordEmailConfigured(): boolean {
+    if (this.passwordProvider === 'RESEND') {
+      return !!this.resendCredentials();
+    }
+    if (this.passwordProvider) return false;
+    return (
+      this.configService.get<string>('NODE_ENV') !== 'production' ||
+      (this.configService.get<string>('EMAIL_PROVIDER') === 'SENDGRID' &&
+        !!this.configService.get<string>('SENDGRID_API_KEY')?.trim() &&
+        !!this.configService.get<string>('SENDGRID_FROM_EMAIL')?.trim())
+    );
+  }
+
+  private resendCredentials() {
+    const key = this.configService.get<string>('RESEND_API_KEY')?.trim();
+    const from = this.configService.get<string>('RESEND_FROM_EMAIL')?.trim();
+    if (
+      !key?.startsWith('re_') ||
+      !from ||
+      !/^[^\s<>,@]+@paydome\.co$/i.test(from)
+    )
+      return null;
+    return { key, from };
+  }
+
+  private async sendPasswordEmail(
+    request: NotificationRequest,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!this.passwordProvider) return this.sendNotification(request);
+    const credentials = this.resendCredentials();
+    if (
+      this.passwordProvider !== 'RESEND' ||
+      !credentials ||
+      !request.recipientEmail
+    ) {
+      return { success: false, error: 'Email delivery is not configured' };
+    }
+    try {
+      const response = await lastValueFrom(
+        this.httpService.post<{ id?: string }>(
+          'https://api.resend.com/emails',
+          {
+            from: `PayDome <${credentials.from}>`,
+            to: [request.recipientEmail],
+            subject: request.subject,
+            text: request.message,
+            ...(request.html ? { html: request.html } : {}),
+          },
+          {
+            headers: { Authorization: `Bearer ${credentials.key}` },
+            timeout: 10000,
+            maxRedirects: 0,
+          },
+        ),
+      );
+      if (
+        response.status >= 200 &&
+        response.status < 300 &&
+        response.data?.id
+      ) {
+        return { success: true };
+      }
+    } catch {
+      // Axios errors contain request headers and reset codes. Never log the exception.
+    }
+    this.logger.warn('Resend did not accept a password email');
+    return { success: false, error: 'Password email delivery failed' };
+  }
+
   async sendPasswordResetCodeEmail(
     recipientEmail: string,
     recipientName: string,
@@ -653,7 +732,7 @@ export class NotificationsService implements OnModuleInit {
       </div>
     `.trim();
 
-    const result = await this.sendNotification({
+    const result = await this.sendPasswordEmail({
       recipientEmail,
       subject,
       message,
@@ -681,7 +760,7 @@ export class NotificationsService implements OnModuleInit {
       '— The PayDome Team',
     ].join('\n');
 
-    const result = await this.sendNotification({
+    const result = await this.sendPasswordEmail({
       recipientEmail,
       subject,
       message,

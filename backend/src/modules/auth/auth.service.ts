@@ -212,10 +212,8 @@ export class AuthService {
 
   passwordResetAvailable(): boolean {
     return (
-      this.configService.get<string>('NODE_ENV') !== 'production' ||
-      (this.configService.get<string>('EMAIL_PROVIDER') === 'SENDGRID' &&
-        !!this.configService.get<string>('SENDGRID_API_KEY')?.trim() &&
-        !!this.configService.get<string>('SENDGRID_FROM_EMAIL')?.trim())
+      !!this.passwordResetTokenRepo &&
+      !!this.notificationsService?.isPasswordEmailConfigured()
     );
   }
 

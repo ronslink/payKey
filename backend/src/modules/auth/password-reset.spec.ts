@@ -104,6 +104,7 @@ describe('Password reset & change flows', () => {
     });
 
     const notifications = {
+      isPasswordEmailConfigured: jest.fn().mockReturnValue(true),
       sendPasswordResetCodeEmail: jest
         .fn()
         .mockResolvedValue({ success: true }),
@@ -124,11 +125,7 @@ describe('Password reset & change flows', () => {
 
   it('disables public and admin issuance without production mail configuration', async () => {
     const { auth, notifications } = createHarness();
-    const settings = new ConfigService({
-      NODE_ENV: 'production',
-      EMAIL_PROVIDER: 'MOCK',
-    });
-    Object.assign(auth, { configService: settings });
+    notifications.isPasswordEmailConfigured.mockReturnValue(false);
     expect(auth.passwordResetAvailable()).toBe(false);
     expect(() => auth.startPasswordReset('missing@example.test')).toThrow(
       'Email recovery is temporarily unavailable',

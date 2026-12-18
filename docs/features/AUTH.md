@@ -6,12 +6,12 @@ JWT-based authentication for user registration and login.
 ## Environment Variables
 ```env
 JWT_SECRET=your-super-secret-jwt-key-change-this-in-production
-EMAIL_PROVIDER=SENDGRID
-SENDGRID_API_KEY=<production secret>
-SENDGRID_FROM_EMAIL=noreply@paydome.co
+PASSWORD_EMAIL_PROVIDER=RESEND
+RESEND_API_KEY=<production secret>
+RESEND_FROM_EMAIL=noreply@paydome.co
 ```
 
-In production, configure the GitHub `PROD` environment with the SendGrid key as a secret and the provider and sender as variables. Validate the sender and API key before enabling delivery. When configuration is missing, both issuance endpoints return HTTP 503 before looking up an account, and the admin console hides the recovery controls. Authenticated password changes still work. Admin sessions are bound to the current password hash.
+In production, configure the GitHub `PROD` environment with a sending-only Resend key restricted to `paydome.co` as a secret and the password email provider and sender as variables. This override only affects reset codes and password change confirmations. Leave it empty to use the previous `EMAIL_PROVIDER` configuration. Validate the sender and API key before enabling delivery. When configuration is missing, both issuance endpoints return HTTP 503 before looking up an account, and the admin console hides the recovery controls. Authenticated password changes still work. Admin sessions are bound to the current password hash.
 
 ## API Endpoints
 

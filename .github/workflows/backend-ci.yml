@@ -202,6 +202,9 @@ jobs:
           APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
           APPLE_PRIVATE_KEY: ${{ secrets.APPLE_PRIVATE_KEY }}
           EMAIL_PROVIDER: ${{ vars.EMAIL_PROVIDER }}
+          PASSWORD_EMAIL_PROVIDER: ${{ vars.PASSWORD_EMAIL_PROVIDER }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM_EMAIL: ${{ vars.RESEND_FROM_EMAIL }}
           SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
           SENDGRID_FROM_EMAIL: ${{ vars.SENDGRID_FROM_EMAIL }}
           SMS_PROVIDER: ${{ vars.SMS_PROVIDER }}
