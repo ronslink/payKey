@@ -1,8 +1,8 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Tabs, Card, Descriptions, Tag, Table, Button, Spin, Alert, Typography, Switch, Space, message } from 'antd';
-import { ArrowLeftOutlined, ExperimentOutlined } from '@ant-design/icons';
-import { adminUsers } from '../api/client';
+import { Tabs, Card, Descriptions, Tag, Table, Button, Spin, Alert, Typography, Switch, Space, Modal, message } from 'antd';
+import { ArrowLeftOutlined, ExperimentOutlined, KeyOutlined } from '@ant-design/icons';
+import { adminAuth, adminUsers } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 
 const { Title, Text } = Typography;
@@ -17,6 +17,13 @@ export default function UserDetailPage() {
     const { data, isLoading, error } = useQuery({
         queryKey: ['admin-user', id],
         queryFn: () => adminUsers.detail(id!),
+    });
+
+    const { data: resetEnabled } = useQuery({
+        queryKey: ['password-reset-status'],
+        queryFn: adminAuth.passwordResetEnabled,
+        enabled: canEdit,
+        retry: false,
     });
 
     const toggleTestMut = useMutation({
@@ -36,23 +43,74 @@ export default function UserDetailPage() {
         onError: (e: any) => message.error(e?.response?.data?.message || 'Failed to update account flag'),
     });
 
+    const resetPasswordMut = useMutation({
+        mutationFn: () => adminUsers.sendPasswordReset(id!),
+        onSuccess: (res) => {
+            if (res?.delivered) {
+                message.success(`Password reset code emailed to ${res.email} (valid for 15 minutes).`);
+            } else {
+                message.error(
+                    `Reset email could not be delivered to ${res?.email || 'this user'}: ${res?.error || 'Email delivery is not configured.'}`,
+                    8,
+                );
+            }
+        },
+        onError: (e: unknown) => {
+            const err = e as { response?: { data?: { message?: string | string[] } }; message?: string };
+            const detail = err?.response?.data?.message ?? err?.message ?? 'Failed to send password reset code';
+            message.error(Array.isArray(detail) ? detail.join(', ') : detail, 8);
+        },
+    });
+
     if (isLoading) return <Spin size="large" style={{ display: 'block', marginTop: 60, textAlign: 'center' }} />;
     if (error) return <Alert type="error" title="Failed to load user" />;
 
     const { user, workers, recentTransactions, subscription, payPeriods } = data;
     const displayName = user?.businessName || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.email;
+    const canSendPasswordReset = resetEnabled && canEdit && user?.role !== 'WORKER';
+
+    const confirmPasswordReset = () => {
+        Modal.confirm({
+            title: 'Send password reset code?',
+            content: (
+                <div>
+                    <p style={{ marginTop: 8 }}>
+                        This will email a 6-digit password reset code (valid for 15 minutes) to{' '}
+                        <strong>{user?.email}</strong> and invalidate any previous unused codes.
+                    </p>
+                    <p style={{ marginBottom: 0, fontSize: 12, color: '#64748b' }}>
+                        Confirm the user has a version of the PayDome app with <strong>Forgot password? → Already have a reset code?</strong>.
+                    </p>
+                </div>
+            ),
+            okText: 'Send reset code',
+            cancelText: 'Cancel',
+            onOk: () => resetPasswordMut.mutateAsync(),
+        });
+    };
 
     return (
         <div>
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(-1)} style={{ marginBottom: 16 }}>
                 Back
             </Button>
-            <Title level={3} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span>{displayName}</span>
-                {user?.isTestAccount && (
-                    <Tag color="orange" icon={<ExperimentOutlined />}>Test / Team Account</Tag>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+                <Title level={3} style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0 }}>
+                    <span>{displayName}</span>
+                    {user?.isTestAccount && (
+                        <Tag color="orange" icon={<ExperimentOutlined />}>Test / Team Account</Tag>
+                    )}
+                </Title>
+                {canSendPasswordReset && (
+                    <Button
+                        icon={<KeyOutlined />}
+                        loading={resetPasswordMut.isPending}
+                        onClick={confirmPasswordReset}
+                    >
+                        Send Password Reset
+                    </Button>
                 )}
-            </Title>
+            </div>
 
             <Tabs defaultActiveKey="overview" items={[
                 {
@@ -73,6 +131,16 @@ export default function UserDetailPage() {
                                 <Descriptions.Item label="Joined">{new Date(user?.createdAt).toLocaleDateString()}</Descriptions.Item>
                                 <Descriptions.Item label="KRA PIN">{user?.kraPIN || '—'}</Descriptions.Item>
                                 <Descriptions.Item label="Phone">{user?.phone || '—'}</Descriptions.Item>
+                                <Descriptions.Item label="Sign-in Methods" span={2}>
+                                    <Space wrap>
+                                        {user?.hasPassword && <Tag color="blue">Email &amp; Password</Tag>}
+                                        {user?.hasGoogleLogin && <Tag color="green">Google</Tag>}
+                                        {user?.hasAppleLogin && <Tag color="default">Apple</Tag>}
+                                        {!user?.hasPassword && !user?.hasGoogleLogin && !user?.hasAppleLogin && (
+                                            <Text type="secondary">—</Text>
+                                        )}
+                                    </Space>
+                                </Descriptions.Item>
                                 <Descriptions.Item label="Test / Team Account" span={2}>
                                     <Space>
                                         <Switch

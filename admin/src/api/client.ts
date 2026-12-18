@@ -37,6 +37,12 @@ export const adminAuth = {
     logout: () => api.post('/api/auth/logout', {}, { timeout: 5000 }),
     login: (email: string, password: string) =>
         api.post('/api/auth/login', { email, password }).then(r => r.data),
+    passwordResetEnabled: () =>
+        api.get('/api/auth/password-reset/status').then(r => r.data.enabled === true),
+    forgotPassword: (email: string) =>
+        api.post('/api/auth/forgot-password', { email }).then(r => r.data),
+    resetPassword: (data: { email: string; code: string; newPassword: string }) =>
+        api.post('/api/auth/reset-password', data).then(r => r.data),
 };
 
 // ─── Analytics ─────────────────────────────────────────────────────────────
@@ -58,6 +64,8 @@ export const adminUsers = {
     detail: (id: string) => api.get(`/api/admin/users/${id}`).then(r => r.data),
     setTestAccount: (id: string, isTestAccount: boolean) =>
         api.patch(`/api/admin/users/${id}/test-account`, { isTestAccount }).then(r => r.data),
+    sendPasswordReset: (id: string) =>
+        api.post(`/api/admin/users/${id}/reset-password`).then(r => r.data),
 };
 
 // ─── Workers ───────────────────────────────────────────────────────────────
