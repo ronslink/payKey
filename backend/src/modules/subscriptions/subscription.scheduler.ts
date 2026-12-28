@@ -35,12 +35,14 @@ export class SubscriptionScheduler {
         {
           status: SubscriptionStatus.ACTIVE,
           stripeSubscriptionId: IsNull(),
+          appleContractId: IsNull(),
           nextBillingDate: LessThanOrEqual(now),
         },
         // Optional: Retry PAST_DUE subscriptions?
         {
           status: SubscriptionStatus.PAST_DUE,
           stripeSubscriptionId: IsNull(),
+          appleContractId: IsNull(),
           nextBillingDate: LessThanOrEqual(now),
         },
       ],

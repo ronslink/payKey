@@ -319,74 +319,87 @@ describe('production webhook enforcement', () => {
     expect(manager.increment).not.toHaveBeenCalled();
   });
 
-  it('records a late legacy payment without overwriting Stripe entitlement', async () => {
-    const {
-      controller,
-      manager,
-      findSubscriptionTransactions,
-      getPaymentStatus,
-    } = makeController();
-    const storedTransaction = {
-      id: 'legacy-transaction',
-      type: TransactionType.SUBSCRIPTION,
-      status: TransactionStatus.PENDING,
-      provider: 'INTASEND',
-      providerRef: 'provider-id',
-      accountReference: 'legacy-reference',
-      userId: 'owner',
-      amount: 100,
-      currency: 'KES',
-      metadata: { subscriptionPaymentId: 'legacy-payment' },
-    };
-    const payment = {
-      id: 'legacy-payment',
-      userId: 'owner',
-      subscriptionId: 'subscription',
-      amount: 100,
-      currency: 'KES',
-      status: PaymentStatus.PENDING,
-    };
-    const subscription = {
-      id: 'subscription',
-      userId: 'owner',
-      stripeSubscriptionId: 'sub_existing',
-      status: 'ACTIVE',
-    };
-    findSubscriptionTransactions.mockResolvedValue([storedTransaction]);
-    manager.findOne.mockImplementation((entity) =>
-      Promise.resolve(entity === Transaction ? storedTransaction : payment),
-    );
-    manager.findOneBy.mockResolvedValue(subscription);
-    manager.find.mockResolvedValue([subscription]);
-    getPaymentStatus.mockResolvedValue({
-      invoice: {
-        invoice_id: 'provider-id',
-        api_ref: 'legacy-reference',
-        state: 'COMPLETE',
+  it.each(['Stripe', 'Apple'])(
+    'records a late legacy payment without overwriting %s entitlement',
+    async (provider) => {
+      const {
+        controller,
+        manager,
+        findSubscriptionTransactions,
+        getPaymentStatus,
+      } = makeController();
+      const storedTransaction = {
+        id: 'legacy-transaction',
+        type: TransactionType.SUBSCRIPTION,
+        status: TransactionStatus.PENDING,
+        provider: 'INTASEND',
+        providerRef: 'provider-id',
+        accountReference: 'legacy-reference',
+        userId: 'owner',
+        amount: 100,
         currency: 'KES',
-        value: 100,
-      },
-    });
-    await controller.handleIntaSendWebhook(req, 'verified-signature', {
-      invoice_id: 'provider-id',
-      state: 'COMPLETE',
-    });
-    expect(manager.query).toHaveBeenCalledWith(
-      'SELECT pg_advisory_xact_lock(hashtext($1))',
-      ['stripe-billing:owner'],
-    );
-    expect(getPaymentStatus).toHaveBeenCalledWith('provider-id', 'provider-id');
-    expect(manager.save).toHaveBeenCalledWith(
-      SubscriptionPayment,
-      expect.objectContaining({
+        metadata: { subscriptionPaymentId: 'legacy-payment' },
+      };
+      const payment = {
         id: 'legacy-payment',
+        userId: 'owner',
+        subscriptionId: 'subscription',
+        amount: 100,
+        currency: 'KES',
+        status: PaymentStatus.PENDING,
+      };
+      const subscription = {
+        id: 'subscription',
+        userId: 'owner',
+        ...(provider === 'Apple'
+          ? { appleContractId: 'Production:existing' }
+          : { stripeSubscriptionId: 'sub_existing' }),
+        status: 'ACTIVE',
+      };
+      findSubscriptionTransactions.mockResolvedValue([storedTransaction]);
+      manager.findOne.mockImplementation((entity) =>
+        Promise.resolve(entity === Transaction ? storedTransaction : payment),
+      );
+      manager.findOneBy.mockResolvedValue(subscription);
+      manager.find.mockResolvedValue([subscription]);
+      getPaymentStatus.mockResolvedValue({
+        invoice: {
+          invoice_id: 'provider-id',
+          api_ref: 'legacy-reference',
+          state: 'COMPLETE',
+          currency: 'KES',
+          value: 100,
+        },
+      });
+      await controller.handleIntaSendWebhook(req, 'verified-signature', {
+        invoice_id: 'provider-id',
+        state: 'COMPLETE',
+      });
+      expect(manager.query).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        ['stripe-billing:owner'],
+      );
+      expect(getPaymentStatus).toHaveBeenCalledWith(
+        'provider-id',
+        'provider-id',
+      );
+      expect(manager.save).toHaveBeenCalledWith(
+        SubscriptionPayment,
+        expect.objectContaining({
+          id: 'legacy-payment',
+          status: PaymentStatus.COMPLETED,
+          notes: expect.stringMatching(/reconciliation required/i),
+          metadata: expect.objectContaining({ entitlementApplied: false }),
+        }),
+      );
+      expect(
+        manager.save.mock.calls.some(([entity]) => entity === Subscription),
+      ).toBe(false);
+      expect(manager.update).not.toHaveBeenCalled();
+      expect(payment).toMatchObject({
+        notes: expect.stringContaining(provider),
         status: PaymentStatus.COMPLETED,
-        notes: expect.stringContaining('reconciliation required'),
-        metadata: expect.objectContaining({ entitlementApplied: false }),
-      }),
-    );
-    expect(
-      manager.save.mock.calls.some(([entity]) => entity === Subscription),
-    ).toBe(false);
-  });
+      });
+    },
+  );
 });

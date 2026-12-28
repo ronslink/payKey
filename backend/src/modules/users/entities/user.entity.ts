@@ -39,6 +39,15 @@ export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  @Column({
+    type: 'uuid',
+    select: false,
+    default: () => 'gen_random_uuid()',
+    unique: true,
+    update: false,
+  })
+  appleAccountToken: string;
+
   @Column({ unique: true })
   email: string;
 

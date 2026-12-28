@@ -151,7 +151,15 @@ export class StripeSubscriptionBilling {
       }
       const current = await manager.findOne(Subscription, {
         where: { userId },
+        order: {
+          appleContractId: { direction: 'ASC', nulls: 'LAST' },
+          updatedAt: 'DESC',
+        },
       });
+      if (current?.appleContractId)
+        throw new BadRequestException(
+          'Manage this subscription through Apple.',
+        );
       if (current?.stripeSubscriptionId) {
         const existing = await this.stripe.subscriptions.retrieve(
           current.stripeSubscriptionId,
@@ -352,7 +360,15 @@ export class StripeSubscriptionBilling {
       });
       subscription ||= await manager.findOne(Subscription, {
         where: { userId },
+        order: {
+          appleContractId: { direction: 'ASC', nulls: 'LAST' },
+          updatedAt: 'DESC',
+        },
       });
+      if (subscription?.appleContractId)
+        throw new BadRequestException(
+          'Manage this subscription through Apple.',
+        );
       if (
         subscription?.stripeSubscriptionId &&
         subscription.stripeSubscriptionId !== stripeId &&

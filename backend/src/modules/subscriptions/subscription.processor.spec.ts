@@ -185,6 +185,23 @@ describe('SubscriptionProcessor', () => {
     expect(intaSendService.createCheckoutUrl).not.toHaveBeenCalled();
   });
 
+  it('never sends an Apple subscription to the local renewal processor', async () => {
+    subscriptionRepository.findOne.mockResolvedValue({
+      id: 'apple',
+      userId: 'user-1',
+      status: SubscriptionStatus.ACTIVE,
+      appleContractId: 'Production:123',
+    });
+    await processor.process({
+      id: 'queued-job',
+      name: 'renew-subscription',
+      data: { subscriptionId: 'apple' },
+    } as any);
+    expect(userRepository.update).not.toHaveBeenCalled();
+    expect(paymentRepository.save).not.toHaveBeenCalled();
+    expect(intaSendService.createCheckoutUrl).not.toHaveBeenCalled();
+  });
+
   it('creates an IntaSend renewal checkout instead of deducting the payroll wallet', async () => {
     const dueDate = new Date('2026-05-14T00:00:00Z');
     const subscription = {
@@ -196,7 +213,7 @@ describe('SubscriptionProcessor', () => {
       startDate: new Date('2026-04-14T00:00:00Z'),
       endDate: dueDate,
       nextBillingDate: dueDate,
-      notes: null,
+      notes: '',
     } as Subscription;
     const user = {
       id: 'user-1',
@@ -333,7 +350,7 @@ describe('SubscriptionProcessor', () => {
       billingPeriod: 'monthly',
       nextBillingDate: dueDate,
       autoRenewal: false,
-      notes: null,
+      notes: '',
     } as Subscription;
     const user = {
       id: 'user-1',
@@ -389,7 +406,7 @@ describe('SubscriptionProcessor', () => {
       billingPeriod: 'monthly',
       nextBillingDate: new Date('2026-05-01T00:00:00Z'),
       gracePeriodEndDate,
-      notes: null,
+      notes: '',
     } as Subscription;
     const user = {
       id: 'user-1',

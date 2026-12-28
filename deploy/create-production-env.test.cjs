@@ -89,6 +89,10 @@ test("Compose preserves literal dollars, quotes, backslashes and multiline secre
       ...fixture,
       JWT_SECRET: "test$literal${NOT_AN_ENV_VAR}quote'suffix-long-enough",
       REDIS_PASSWORD: String.raw`literal\'quote\\'next$money`,
+      APPLE_IAP_ISSUER_ID: "test-issuer",
+      APPLE_IAP_KEY_ID: "test-key",
+      APPLE_IAP_PRIVATE_KEY: "test-only\nsecond$line",
+      APPLE_IAP_SANDBOX_USER_IDS: "test-account-a,test-account-b",
       APPLE_PRIVATE_KEY:
         "-----BEGIN PRIVATE KEY-----\r\nquote' dollar$ \\backslash\n-----END PRIVATE KEY-----",
     };

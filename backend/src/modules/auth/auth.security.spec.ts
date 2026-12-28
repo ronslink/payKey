@@ -12,7 +12,7 @@ import { User, UserRole, UserTier } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { SocialProvider } from './dto/social-login.dto';
+import { SocialLoginDto, SocialProvider } from './dto/social-login.dto';
 
 jest.mock('apple-signin-auth', () => ({ verifyIdToken: jest.fn() }));
 
@@ -122,6 +122,13 @@ describe('Public authentication security', () => {
     };
   };
 
+  // The SDK also declares a callback overload. Mock the Promise form used by AuthService.
+  const google: {
+    verifyIdToken(options: {
+      idToken: string;
+      audience: string[];
+    }): Promise<LoginTicket>;
+  } = OAuth2Client.prototype;
   const socialRequest = {
     provider: SocialProvider.GOOGLE,
     token: 'untrusted-token',
@@ -129,7 +136,7 @@ describe('Public authentication security', () => {
   };
 
   it('does not authenticate a supplied email when Google is not configured', async () => {
-    const verify = jest.spyOn(OAuth2Client.prototype, 'verifyIdToken');
+    const verify = jest.spyOn(google, 'verifyIdToken');
     const { auth, users } = makeSocialService({ NODE_ENV: 'production' });
 
     await expect(auth.loginWithSocial(socialRequest)).rejects.toMatchObject({
@@ -147,7 +154,7 @@ describe('Public authentication security', () => {
       email_verified: false,
     },
   ])('refuses tokens without a verified Google email', async (payload) => {
-    jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue({
+    jest.spyOn(google, 'verifyIdToken').mockResolvedValue({
       getPayload: () => payload,
     } as LoginTicket);
     const { auth, users } = makeSocialService({
@@ -161,15 +168,13 @@ describe('Public authentication security', () => {
   });
 
   it('uses the verified Google email instead of the email supplied by the client', async () => {
-    const verify = jest
-      .spyOn(OAuth2Client.prototype, 'verifyIdToken')
-      .mockResolvedValue({
-        getPayload: () => ({
-          sub: 'verified-subject',
-          email: 'owner@example.invalid',
-          email_verified: true,
-        }),
-      } as LoginTicket);
+    const verify = jest.spyOn(google, 'verifyIdToken').mockResolvedValue({
+      getPayload: () => ({
+        sub: 'verified-subject',
+        email: 'owner@example.invalid',
+        email_verified: true,
+      }),
+    } as LoginTicket);
     const { auth, users } = makeSocialService({
       GOOGLE_WEB_CLIENT_ID: 'expected-audience',
     });
@@ -188,16 +193,78 @@ describe('Public authentication security', () => {
   });
 
   const appleConfiguration = {
-    APPLE_KEY_ID: 'test-key-id',
-    APPLE_TEAM_ID: 'test-team-id',
     APPLE_BUNDLE_ID: 'test-bundle-id',
-    APPLE_PRIVATE_KEY: 'unused-test-value',
   };
+
+  it('requires the configured Apple audience and checks expiry without any private key', async () => {
+    const body = { provider: SocialProvider.APPLE, token: 'test-token' };
+    const unconfigured = makeSocialService({});
+    await expect(unconfigured.auth.loginWithSocial(body)).rejects.toMatchObject(
+      { status: 503 },
+    );
+    const { auth, users } = makeSocialService(appleConfiguration);
+    jest
+      .mocked(appleSignin.verifyIdToken)
+      .mockRejectedValueOnce(new Error('Invalid token'));
+    await expect(auth.loginWithSocial(body)).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(appleSignin.verifyIdToken).toHaveBeenCalledWith('test-token', {
+      audience: 'test-bundle-id',
+      ignoreExpiration: false,
+    });
+    expect(users.createSocialUser).not.toHaveBeenCalled();
+  });
+
+  const validateSocialLogin = (body: Record<string, unknown>) => {
+    const [pipe] = Reflect.getMetadata(
+      PIPES_METADATA,
+      Object.getOwnPropertyDescriptor(AuthController.prototype, 'socialLogin')!
+        .value,
+    ) as ValidationPipe[];
+    return pipe.transform(body, { type: 'body', metatype: SocialLoginDto });
+  };
+
+  it.each([{}, { email: '' }])(
+    'accepts Apple login with %j and uses the verified token email',
+    async (fields) => {
+      const body = await validateSocialLogin({
+        provider: SocialProvider.APPLE,
+        token: 'apple-token',
+        ...fields,
+      });
+      jest.mocked(appleSignin.verifyIdToken).mockResolvedValue({
+        sub: 'apple-subject',
+        email: 'relay@example.invalid',
+        email_verified: 'true',
+      } as Awaited<ReturnType<typeof appleSignin.verifyIdToken>>);
+      const { auth, users } = makeSocialService(appleConfiguration);
+      const result = await auth.loginWithSocial(body);
+      expect(result.user.email).toBe('relay@example.invalid');
+      expect(users.createSocialUser).toHaveBeenCalledWith(
+        expect.objectContaining({ appleId: 'apple-subject' }),
+      );
+    },
+  );
+
+  it.each([
+    { provider: SocialProvider.APPLE, token: '', email: '' },
+    { provider: SocialProvider.APPLE, token: 'apple-token', email: {} },
+    { provider: SocialProvider.GOOGLE, token: 'google-token', email: '' },
+    { provider: SocialProvider.GOOGLE, token: 'google-token' },
+  ])(
+    'keeps invalid social login requests out of the service (%j)',
+    async (body) => {
+      await expect(validateSocialLogin(body)).rejects.toMatchObject({
+        status: 400,
+      });
+    },
+  );
 
   it('rejects an unlinked Apple subject with no verified email rather than using the client email', async () => {
     jest.mocked(appleSignin.verifyIdToken).mockResolvedValue({
       sub: 'apple-subject',
-    } as appleSignin.AppleIdTokenType);
+    } as Awaited<ReturnType<typeof appleSignin.verifyIdToken>>);
     const { auth, users } = makeSocialService(appleConfiguration);
 
     await expect(
@@ -213,7 +280,7 @@ describe('Public authentication security', () => {
   it('allows a returning Apple subject already linked to an account when email is omitted', async () => {
     jest.mocked(appleSignin.verifyIdToken).mockResolvedValue({
       sub: 'apple-subject',
-    } as appleSignin.AppleIdTokenType);
+    } as Awaited<ReturnType<typeof appleSignin.verifyIdToken>>);
     const { auth, users } = makeSocialService(appleConfiguration);
     users.findOneByAppleId.mockResolvedValue({
       id: 'linked-apple-user',
@@ -222,10 +289,12 @@ describe('Public authentication security', () => {
       tier: UserTier.FREE,
     });
 
-    const result = await auth.loginWithSocial({
-      ...socialRequest,
+    const body = await validateSocialLogin({
       provider: SocialProvider.APPLE,
+      token: 'apple-token',
+      email: '',
     });
+    const result = await auth.loginWithSocial(body);
     expect(result.user.id).toBe('linked-apple-user');
     expect(result.user.email).toBe('owner@example.invalid');
     expect(users.createSocialUser).not.toHaveBeenCalled();
@@ -236,7 +305,7 @@ describe('Public authentication security', () => {
       sub: 'apple-subject',
       email: 'victim@example.invalid',
       email_verified: 'false',
-    } as appleSignin.AppleIdTokenType);
+    } as Awaited<ReturnType<typeof appleSignin.verifyIdToken>>);
     const { auth, users } = makeSocialService(appleConfiguration);
 
     await expect(

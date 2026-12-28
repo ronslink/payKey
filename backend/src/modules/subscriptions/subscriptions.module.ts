@@ -23,6 +23,10 @@ import { SubscriptionProcessor } from './subscription.processor';
 import { SubscriptionScheduler } from './subscription.scheduler';
 import { CampaignScheduler } from './campaign.scheduler';
 
+import { AppleSubscriptionsController } from './apple-subscriptions.controller';
+import { AppleSubscriptionsService } from './apple-subscriptions.service';
+import { AppleVerifier } from './apple-verifier';
+
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -44,10 +48,13 @@ import { CampaignScheduler } from './campaign.scheduler';
   ],
   controllers: [
     SubscriptionsController,
+    AppleSubscriptionsController,
     FeatureAccessController,
     SubscriptionCallbackController,
   ],
   providers: [
+    AppleVerifier,
+    AppleSubscriptionsService,
     FeatureAccessService,
     MockDataService,
     ImportFeatureGuard,

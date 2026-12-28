@@ -92,6 +92,9 @@ export class Subscription {
   @Column({ type: 'timestamptz', nullable: true })
   nextBillingDate: Date | null;
 
+  @Column({ type: 'varchar', nullable: true, unique: true })
+  appleContractId: string | null;
+
   @Column({ nullable: true })
   stripeSubscriptionId: string;
 

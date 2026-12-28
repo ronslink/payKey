@@ -558,32 +558,16 @@ export class AuthService {
   }
 
   private async verifyAppleToken(idToken: string) {
-    const appleKeyId = this.configService.get<string>('APPLE_KEY_ID');
-    const appleTeamId = this.configService.get<string>('APPLE_TEAM_ID');
-    const appleBundleId = this.configService.get<string>('APPLE_BUNDLE_ID');
-    const appleKeyPath = this.configService.get<string>('APPLE_KEY_PATH');
-    const applePrivateKeyEnv =
-      this.configService.get<string>('APPLE_PRIVATE_KEY');
-
-    if (
-      !appleKeyId ||
-      !appleTeamId ||
-      !appleBundleId ||
-      (!appleKeyPath && !applePrivateKeyEnv)
-    ) {
+    // Apple's public keys verify this identity token. No client secret or
+    // App Store Server API key participates in this operation.
+    const appleBundleId = this.configService
+      .get<string>('APPLE_BUNDLE_ID')
+      ?.trim();
+    if (!appleBundleId) {
       throw new ServiceUnavailableException('Apple sign-in is not configured');
     }
 
     try {
-      if (applePrivateKeyEnv) {
-        console.debug('Apple Sign-in: Using private key from environment');
-      } else if (appleKeyPath) {
-        console.debug(
-          'Apple Sign-in: Using private key from file:',
-          appleKeyPath,
-        );
-      }
-
       const tokenPayload = await appleSignin.verifyIdToken(idToken, {
         audience: appleBundleId,
         ignoreExpiration: false,

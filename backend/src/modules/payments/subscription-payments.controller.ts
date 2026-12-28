@@ -101,8 +101,16 @@ export class SubscriptionPaymentsController {
       };
     }
 
+    const { appleContractId, ...details } = subscription;
     return {
-      ...subscription,
+      ...details,
+      ...(appleContractId
+        ? {
+            provider: 'APPLE',
+            paymentMethod: 'apple',
+            autoRenewalAvailable: false,
+          }
+        : {}),
       user: this.publicUser(subscription.user),
       planName:
         SUBSCRIPTION_PLANS.find((p) => p.tier === subscription.tier)?.name ||

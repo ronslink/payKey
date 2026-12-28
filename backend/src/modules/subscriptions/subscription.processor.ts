@@ -87,7 +87,7 @@ export class SubscriptionProcessor extends WorkerHost {
       return;
     }
 
-    if (subscription.stripeSubscriptionId) {
+    if (subscription.stripeSubscriptionId || subscription.appleContractId) {
       this.logger.log(
         `Skipping provider-managed subscription ${subscriptionId}`,
       );
@@ -96,15 +96,18 @@ export class SubscriptionProcessor extends WorkerHost {
 
     // Historical manual subscriptions may use a different row from the current
     // Stripe contract. A queued job must not expire that account's paid access.
-    const stripeContract = await this.subscriptionRepository.findOne({
-      where: {
-        userId: subscription.userId,
-        stripeSubscriptionId: Not(IsNull()),
-        status: Not(SubscriptionStatus.CANCELLED),
-      },
+    const providerContract = await this.subscriptionRepository.findOne({
+      where: [
+        { userId: subscription.userId, appleContractId: Not(IsNull()) },
+        {
+          userId: subscription.userId,
+          stripeSubscriptionId: Not(IsNull()),
+          status: Not(SubscriptionStatus.CANCELLED),
+        },
+      ],
       select: { id: true },
     });
-    if (stripeContract) return { status: 'provider_managed' };
+    if (providerContract) return { status: 'provider_managed' };
 
     if (
       subscription.status !== SubscriptionStatus.ACTIVE &&

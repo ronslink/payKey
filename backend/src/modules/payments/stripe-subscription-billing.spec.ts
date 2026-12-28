@@ -67,7 +67,9 @@ describe('paid Stripe subscription lifecycle', () => {
     };
     const storedSubscriptions: any[] = [];
     const storedPayments: any[] = [];
-    const users = { 'user-a': { tier: 'FREE' } };
+    const users: Record<string, { tier: string }> = {
+      'user-a': { tier: 'FREE' },
+    };
     const matches = (record: any, where: any): boolean =>
       Array.isArray(where)
         ? where.some((part) => matches(record, part))
@@ -103,10 +105,10 @@ describe('paid Stripe subscription lifecycle', () => {
     });
     const subscriptions: any = {
       manager,
-      findOne: (query) => manager.findOne(Subscription, query),
+      findOne: (query: unknown) => manager.findOne(Subscription, query),
     };
     const payments: any = {
-      findOne: (query) => manager.findOne(SubscriptionPayment, query),
+      findOne: (query: unknown) => manager.findOne(SubscriptionPayment, query),
     };
     const stripe: any = {
       checkout: {
@@ -203,7 +205,7 @@ describe('paid Stripe subscription lifecycle', () => {
     });
     expect(
       test.manager.save.mock.calls.filter(
-        ([entity]) => entity === SubscriptionPayment,
+        ([entity]: [unknown]) => entity === SubscriptionPayment,
       ),
     ).toHaveLength(1);
     expect(test.users['user-a'].tier).toBe('BASIC');
@@ -367,6 +369,30 @@ describe('paid Stripe subscription lifecycle', () => {
     expect(test.manager.save).not.toHaveBeenCalled();
   });
 
+  it('prevents a card checkout or late invoice from replacing an Apple entitlement', async () => {
+    const test = setup();
+    test.storedSubscriptions.push({
+      id: 'apple',
+      userId: 'user-a',
+      appleContractId: 'Production:123',
+      status: SubscriptionStatus.ACTIVE,
+    });
+    await expect(
+      test.service.createCheckoutSession(
+        'user-a',
+        'BASIC',
+        'a@example.com',
+        'Customer',
+        'monthly',
+      ),
+    ).rejects.toThrow('Apple');
+    await expect(test.billing.invoicePaid(test.invoice.id)).rejects.toThrow(
+      'Apple',
+    );
+    expect(test.stripe.checkout.sessions.create).not.toHaveBeenCalled();
+    expect(test.manager.save).not.toHaveBeenCalled();
+  });
+
   it('charges server-owned USD prices and ignores client redirect destinations', async () => {
     const test = setup();
     await test.service.createCheckoutSession(
@@ -424,7 +450,7 @@ describe('paid Stripe subscription lifecycle', () => {
       'createCheckoutSession',
       'cancelSubscription',
       'getCheckoutStatus',
-    ]) {
+    ] as const) {
       expect(
         Reflect.getMetadata(
           GUARDS_METADATA,

@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { ExecutionContext, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
@@ -76,7 +76,7 @@ describe('subscription launch boundaries', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({
-        canActivate: (context) => {
+        canActivate: (context: ExecutionContext) => {
           context.switchToHttp().getRequest().user = { userId: 'user-a' };
           return true;
         },
@@ -194,6 +194,106 @@ describe('subscription launch boundaries', () => {
       expect(manager.getRepository).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ['stripe', 'STRIPE', 'automatic', 9.99, 'USD', true],
+    ['mpesa', 'INTASEND', 'manual', 1300, 'KES', false],
+  ] as const)(
+    'preserves Android current-plan fields for %s subscribers',
+    async (
+      paymentMethod,
+      provider,
+      renewalMode,
+      amount,
+      currency,
+      autoRenew,
+    ) => {
+      subscriptionRepository.findOne.mockResolvedValue({
+        id: 'sub-1',
+        userId: user.id,
+        user,
+        tier: 'BASIC',
+        status: SubscriptionStatus.ACTIVE,
+        billingPeriod: 'monthly',
+        startDate: new Date('2026-01-01T00:00:00Z'),
+        endDate: new Date('2026-02-01T00:00:00Z'),
+        amount,
+        currency,
+        stripeSubscriptionId: provider === 'STRIPE' ? 'sub_existing' : null,
+        appleContractId: null,
+        autoRenewal: autoRenew,
+      });
+      paymentRepository.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          paymentMethod,
+          status: PaymentStatus.COMPLETED,
+        });
+      const { body } = await request(app.getHttpServer())
+        .get('/subscriptions/current')
+        .expect(200);
+      expect(body).toMatchObject({
+        id: 'sub-1',
+        userId: user.id,
+        tier: 'BASIC',
+        planName: 'Basic',
+        status: 'ACTIVE',
+        billingPeriod: 'monthly',
+        startDate: '2026-01-01T00:00:00.000Z',
+        endDate: '2026-02-01T00:00:00.000Z',
+        amount,
+        currency,
+        provider,
+        paymentMethod,
+        renewalMode,
+        autoRenew,
+        autoRenewal: autoRenew,
+        autoRenewalAvailable: autoRenew,
+        paymentDue: false,
+        pendingPayment: null,
+      });
+    },
+  );
+
+  it('keeps Apple billing out of bank and M-Pesa checkout and hides internal transaction IDs', async () => {
+    const row = {
+      id: 'sub-1',
+      userId: 'user-a',
+      tier: 'GOLD',
+      appleContractId: 'Production:transaction-id',
+      autoRenewal: true,
+      status: SubscriptionStatus.ACTIVE,
+      user,
+    };
+    manager.find.mockResolvedValue([row]);
+    subscriptionRepository.findOne.mockResolvedValue(row);
+    const current = await request(app.getHttpServer())
+      .get('/subscriptions/current')
+      .expect(200);
+    expect(current.body).toMatchObject({
+      provider: 'APPLE',
+      paymentMethod: 'apple',
+      renewalMode: 'automatic',
+      autoRenew: true,
+      tier: 'GOLD',
+      autoRenewalAvailable: false,
+    });
+    expect(JSON.stringify(current.body)).not.toContain('transaction-id');
+    await request(app.getHttpServer())
+      .post('/subscriptions/subscribe')
+      .send({ planId: 'gold', paymentMethod: 'BANK' })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post('/subscriptions/mpesa-subscribe')
+      .send({ planId: 'gold', phoneNumber: '254700000000' })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post('/subscriptions/auto-renew')
+      .send({ enable: true })
+      .expect(400);
+    expect(intasend.initiateStkPush).not.toHaveBeenCalled();
+    expect(manager.getRepository).not.toHaveBeenCalled();
+  });
 
   it('validates M-Pesa and auto-renew mutation fields', async () => {
     await request(app.getHttpServer())

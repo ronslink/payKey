@@ -108,8 +108,16 @@ export class SubscriptionsController {
         `stripe-billing:${userId}`,
       ]);
       const linked = await manager.find(Subscription, {
-        where: { userId, stripeSubscriptionId: Not(IsNull()) },
+        where: [
+          { userId, stripeSubscriptionId: Not(IsNull()) },
+          { userId, appleContractId: Not(IsNull()) },
+        ],
       });
+      if (linked.some((subscription) => subscription.appleContractId)) {
+        throw new BadRequestException(
+          'Manage this subscription through Apple.',
+        );
+      }
       if (
         linked.some(
           (subscription) =>
@@ -589,6 +597,30 @@ export class SubscriptionsController {
           'Auto-renewal creates a secure payment request when your plan renews.',
         paymentDue: !!pendingPayment,
         pendingPayment,
+      };
+    }
+
+    if (subscription.appleContractId) {
+      return {
+        id: subscription.id,
+        tier: subscription.tier,
+        status: subscription.status,
+        startDate: subscription.startDate,
+        endDate: subscription.endDate,
+        billingPeriod: subscription.billingPeriod,
+        isActive: true,
+        user: this.publicBillingUser(subscription.user),
+        provider: 'APPLE',
+        paymentMethod: 'apple',
+        renewalMode: 'automatic',
+        planName: SUBSCRIPTION_PLANS.find((p) => p.tier === subscription.tier)
+          ?.name,
+        autoRenew: subscription.autoRenewal,
+        autoRenewalAvailable: false,
+        autoRenewalDescription:
+          'Manage your subscription and renewal through Apple.',
+        paymentDue: false,
+        pendingPayment: null,
       };
     }
 
@@ -1634,7 +1666,7 @@ export class SubscriptionsController {
     });
 
     // Get plan limits
-    const tier = subscription?.tier || 'FREE';
+    const tier = subscription?.tier ?? SubscriptionTier.FREE;
     const plan = SUBSCRIPTION_PLANS.find((p) => p.tier === tier);
     const workerLimit = plan?.workerLimit || 1;
 

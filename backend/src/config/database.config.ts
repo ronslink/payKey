@@ -4,6 +4,7 @@ import * as path from 'path';
 import { getDatabaseConnection } from './database-connection';
 
 // Entity Imports
+import { AppleSubscriptionState } from '../modules/subscriptions/entities/apple-subscription.entity';
 import { User } from '../modules/users/entities/user.entity';
 import { Worker } from '../modules/workers/entities/worker.entity';
 import { PayPeriod } from '../modules/payroll/entities/pay-period.entity';
@@ -71,6 +72,7 @@ export const getDatabaseConfig = (
       TaxPayment,
       TaxConfig,
       Subscription,
+      AppleSubscriptionState,
       SubscriptionPayment,
       Property,
       Country,

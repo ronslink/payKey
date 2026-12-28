@@ -1021,14 +1021,20 @@ export class PaymentsController {
       };
       if (completed) {
         payment.paidDate = new Date();
-        const stripeContracts = await manager.find(Subscription, {
-          where: {
-            userId: payment.userId,
-            stripeSubscriptionId: Not(IsNull()),
-          },
+        const contracts = await manager.find(Subscription, {
+          where: [
+            {
+              userId: payment.userId,
+              stripeSubscriptionId: Not(IsNull()),
+            },
+            { userId: payment.userId, appleContractId: Not(IsNull()) },
+          ],
         });
-        if (
-          stripeContracts.some(
+        if (contracts.some((contract) => contract.appleContractId)) {
+          payment.notes =
+            'Late payment received. Apple entitlement unchanged. Reconciliation required.';
+        } else if (
+          contracts.some(
             (contract) => contract.status !== SubscriptionStatus.CANCELLED,
           )
         ) {

@@ -39,6 +39,10 @@ services:
       APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
       APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:-}
       APPLE_PRIVATE_KEY: ${APPLE_PRIVATE_KEY:-}
+      APPLE_IAP_ISSUER_ID: ${APPLE_IAP_ISSUER_ID:-}
+      APPLE_IAP_KEY_ID: ${APPLE_IAP_KEY_ID:-}
+      APPLE_IAP_PRIVATE_KEY: ${APPLE_IAP_PRIVATE_KEY:-}
+      APPLE_IAP_SANDBOX_USER_IDS: ${APPLE_IAP_SANDBOX_USER_IDS:-}
       WEBSITE_URL: https://paydome.co
       FRONTEND_URL: https://paydome.co
       API_URL: https://api.paydome.co

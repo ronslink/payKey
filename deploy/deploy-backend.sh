@@ -45,7 +45,7 @@ if [[ -e "$firebase_file" || -L "$firebase_file" ]]; then
   chmod 640 "$firebase_file"
 fi
 "${backend[@]}" run --rm --no-deps backend node scripts/audit-production.cjs --configuration-only
-# This launch introduces no migrations. Refuse every pending legacy migration
+# Apply reviewed schema changes separately. Refuse every pending migration
 # before stopping writers: old scripts may destroy data or assume prior schema
 # synchronization. Any required SQL needs a separate reviewed/rehearsed step.
 "${backend[@]}" run --rm --no-deps backend node scripts/audit-production.cjs --require-migrations-current
